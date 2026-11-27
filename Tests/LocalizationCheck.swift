@@ -9,6 +9,12 @@ struct LocalizationCheck {
         let english = CommandLine.arguments[1] != "ja"
         check(L10n.settingsGeneral(), english ? "General" : "一般")
         check(L10n.walkthroughHelperTitle(), english ? "Install Helper (Optional)" : "ヘルパーのインストール（任意）")
+        check(L10n.inputBackgroundActivityRequired(),
+              english ? "Shielding requires Tenmaku to run in the background, even without the helper."
+                  : "ヘルパーを使わない場合も、遮蔽には Tenmaku のバックグラウンド実行が必要です。")
+        check(L10n.walkthroughBackgroundActivityApproval(),
+              english ? "In Login Items, turn on background activity for Tenmaku.app."
+                  : "ログイン項目で Tenmaku.app のバックグラウンド実行をオンにしてください。")
         check(L10n.settingsUnlockHold(), english ? "Hold Duration for the Shielding Release Key" : "遮蔽解除キーのホールド時間")
         check(L10n.settingsUnlockHoldSeconds(1), english ? "1 second" : "1秒")
         check(L10n.settingsUnlockHoldSeconds(5), english ? "5 seconds" : "5秒")

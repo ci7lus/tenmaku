@@ -102,6 +102,10 @@ enum L10n {
         String(format: bundle.localizedString(forKey: "error.unknown", value: nil, table: nil), locale: locale, arguments: [])
     }
 
+    static func inputBackgroundActivityRequired(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(format: bundle.localizedString(forKey: "input.background_activity_required", value: nil, table: nil), locale: locale, arguments: [])
+    }
+
     static func inputPermissionControl(bundle: Bundle = .main, locale: Locale = .current) -> String {
         String(format: bundle.localizedString(forKey: "input.permission_control", value: nil, table: nil), locale: locale, arguments: [])
     }
@@ -440,6 +444,10 @@ enum L10n {
 
     static func walkthroughBack(bundle: Bundle = .main, locale: Locale = .current) -> String {
         String(format: bundle.localizedString(forKey: "walkthrough.back", value: nil, table: nil), locale: locale, arguments: [])
+    }
+
+    static func walkthroughBackgroundActivityApproval(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(format: bundle.localizedString(forKey: "walkthrough.background_activity_approval", value: nil, table: nil), locale: locale, arguments: [])
     }
 
     static func walkthroughDone(bundle: Bundle = .main, locale: Locale = .current) -> String {

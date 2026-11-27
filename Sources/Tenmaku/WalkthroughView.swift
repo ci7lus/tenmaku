@@ -77,7 +77,7 @@ enum WalkthroughStep: Int, CaseIterable {
         }
     }
 
-    func message(inputMode: InputProtectionMode) -> AttributedString {
+    func message(permissions: WalkthroughPermissions) -> AttributedString {
         let text: String
         switch self {
         case .welcome:
@@ -85,7 +85,10 @@ enum WalkthroughStep: Int, CaseIterable {
         case .helper:
             text = L10n.walkthroughHelperMessage()
         case .inputMonitoring:
-            text = inputMode.permissionMessage
+            let details = permissions.input == .needsApproval
+                ? L10n.walkthroughBackgroundActivityApproval()
+                : permissions.mode.permissionMessage
+            text = "\(L10n.inputBackgroundActivityRequired())\n\n\(details)"
         case .postEvent:
             text = L10n.walkthroughLockMessage()
         case .summary:
@@ -110,7 +113,7 @@ struct WalkthroughView: View {
                 header
                 Text(step.title)
                     .font(.title2.weight(.semibold))
-                Text(step.message(inputMode: inputMode))
+                Text(step.message(permissions: permissions))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -195,7 +198,8 @@ struct WalkthroughView: View {
     @ViewBuilder
     private var action: some View {
         switch step {
-        case .helper where permissions[.helper] == .needsApproval:
+        case .helper where permissions.helper == .needsApproval,
+             .inputMonitoring where permissions.input == .needsApproval:
             Button(L10n.walkthroughOpenLoginItems()) { SMAppService.openSystemSettingsLoginItems() }
         case .helper where permissions[.helper] == .missing:
             Button(L10n.walkthroughInstall()) {

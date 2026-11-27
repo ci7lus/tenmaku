@@ -451,6 +451,24 @@
         }
       }
     },
+    "input.background_activity_required": {
+      "comment": "The session input and display agents require background activity in both input modes.",
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ヘルパーを使わない場合も、遮蔽には Tenmaku のバックグラウンド実行が必要です。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shielding requires Tenmaku to run in the background, even without the helper."
+          }
+        }
+      }
+    },
     "input.permission_control": {
       "comment": "Permissions needed for input control.",
       "extractionState": "manual",
@@ -2008,6 +2026,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "Back"
+          }
+        }
+      }
+    },
+    "walkthrough.background_activity_approval": {
+      "comment": "Shown when the input agent is waiting for approval in macOS Login Items.",
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログイン項目で Tenmaku.app のバックグラウンド実行をオンにしてください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Login Items, turn on background activity for Tenmaku.app."
           }
         }
       }
