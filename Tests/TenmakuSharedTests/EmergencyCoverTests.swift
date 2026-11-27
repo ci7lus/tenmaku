@@ -8,7 +8,7 @@ final class EmergencyCoverTests: XCTestCase {
         XCTAssertTrue(state.isReady)
         state.requireCover()
         state.observe(.black(since: 1), allCovered: true, at: 1)
-        state.observe(.unstable, allCovered: true, at: 6.4)
+        XCTAssertEqual(state.observe(.unstable, allCovered: true, at: 6.4), .coverRequired(.gammaUnverified))
         state.observe(.black(since: 6.5), allCovered: true, at: 6.5)
         state.observe(.black(since: 6.5), allCovered: true, at: 12.4)
         XCTAssertTrue(state.needsCover)
@@ -20,7 +20,7 @@ final class EmergencyCoverTests: XCTestCase {
         var state = EmergencyCoverState.monitoring(blackSince: 0)
         state.requireCover()
         state.observe(.black(since: 0), allCovered: true, at: 0)
-        state.observe(.black(since: 0), allCovered: false, at: 7)
+        XCTAssertEqual(state.observe(.black(since: 0), allCovered: false, at: 7), .coverRequired(.incompleteWindowCoverage))
         state.observe(.black(since: 0), allCovered: true, at: 8)
         state.requireCover()
         state.observe(.black(since: 0), allCovered: true, at: 14)
@@ -29,8 +29,8 @@ final class EmergencyCoverTests: XCTestCase {
 
     func testGammaResetBetweenCoverPollsStillRestartsTheWait() {
         var state = EmergencyCoverState.covering(verifiedSince: nil)
-        state.observe(.black(since: 1), allCovered: true, at: 1)
-        state.observe(.black(since: 6), allCovered: true, at: 7)
+        XCTAssertEqual(state.observe(.black(since: 1), allCovered: true, at: 1), .recovering(since: 1))
+        XCTAssertEqual(state.observe(.black(since: 6), allCovered: true, at: 7), .recovering(since: 6))
         XCTAssertTrue(state.needsCover)
         state.observe(.black(since: 6), allCovered: true, at: 12)
         XCTAssertTrue(state.isReady)
@@ -45,16 +45,19 @@ final class EmergencyCoverTests: XCTestCase {
 
         gamma.record(allBlack: false, at: 1.02)
         gamma.record(allBlack: true, at: 1.04)
-        state.observe(.black(since: try XCTUnwrap(gamma.blackSince)), allCovered: false, at: 1.05)
+        XCTAssertEqual(
+            state.observe(.black(since: try XCTUnwrap(gamma.blackSince)), allCovered: false, at: 1.05),
+            .coverRequired(.gammaContinuityChanged)
+        )
         XCTAssertTrue(state.needsCover)
     }
 
     func testInactiveGammaOnlyGetsStartupGraceOnce() {
         var state = EmergencyCoverState.starting(deadline: 3)
-        state.observe(.idle, allCovered: false, at: 1)
+        XCTAssertNil(state.observe(.idle, allCovered: false, at: 1))
         XCTAssertFalse(state.needsCover)
         state.observe(.black(since: 1), allCovered: false, at: 2)
-        state.observe(.idle, allCovered: false, at: 2.5)
+        XCTAssertEqual(state.observe(.idle, allCovered: false, at: 2.5), .coverRequired(.gammaInactive))
         XCTAssertTrue(state.needsCover)
         state.observe(.idle, allCovered: true, at: 30)
         XCTAssertTrue(state.needsCover)

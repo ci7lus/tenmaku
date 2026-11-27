@@ -1,5 +1,14 @@
 import AppKit
+import OSLog
 import TenmakuShared
+
+private let gammaLog = Logger(subsystem: "jp.pronama.tenmaku", category: "display-shielding")
+
+private enum GammaReadback {
+    case zero
+    case nonzero
+    case unavailable
+}
 
 final class GammaLayer: NSObject, ShieldLayer, GammaHealth, @unchecked Sendable {
     private var timer: DispatchSourceTimer?
@@ -76,7 +85,7 @@ final class GammaLayer: NSObject, ShieldLayer, GammaHealth, @unchecked Sendable 
 
     private func allDisplaysBlack() -> Bool {
         guard let displays = onlineDisplayIDs() else { return false }
-        return displays.allSatisfy(isBlack) && displays == onlineDisplayIDs()
+        return displays.allSatisfy { readGamma($0) == .zero } && displays == onlineDisplayIDs()
     }
 
     private func stop() {
@@ -88,7 +97,7 @@ final class GammaLayer: NSObject, ShieldLayer, GammaHealth, @unchecked Sendable 
         CGDisplayRestoreColorSyncSettings()
     }
 
-    private func isBlack(_ display: CGDirectDisplayID) -> Bool {
+    private func readGamma(_ display: CGDirectDisplayID) -> GammaReadback {
         let capacity = CGDisplayGammaTableCapacity(display)
         var red = [CGGammaValue](repeating: 1, count: Int(capacity))
         var green = red
@@ -96,28 +105,49 @@ final class GammaLayer: NSObject, ShieldLayer, GammaHealth, @unchecked Sendable 
         var sampleCount: UInt32 = 0
         guard capacity > 0,
               CGGetDisplayTransferByTable(display, capacity, &red, &green, &blue, &sampleCount) == .success,
-              sampleCount > 0, sampleCount <= capacity else { return false }
+              sampleCount > 0, sampleCount <= capacity else { return .unavailable }
         let samples = Int(sampleCount)
-        return red.prefix(samples).allSatisfy { $0 == 0 }
+        let isZero = red.prefix(samples).allSatisfy { $0 == 0 }
             && green.prefix(samples).allSatisfy { $0 == 0 }
             && blue.prefix(samples).allSatisfy { $0 == 0 }
+        return isZero ? .zero : .nonzero
     }
 
     private func blackOutAll() {
-        let displays = onlineDisplayIDs() ?? []
-        if sampledDisplays != displays {
+        let online = onlineDisplayIDs()
+        let displays = online ?? []
+        let displaySetChanged = sampledDisplays != displays
+        let previousBlackSince = stability.blackSince
+        if displaySetChanged {
             sampledDisplays = displays
             stability = GammaStability()
         }
         // Record the readings for every display before reapplying gamma can erase evidence of nonzero values.
-        let unverified = displays.filter { !isBlack($0) }
-        stability.record(allBlack: !displays.isEmpty && unverified.isEmpty && displays == onlineDisplayIDs(),
-                         at: ProcessInfo.processInfo.systemUptime)
-        for display in unverified {
+        let unverified = displays.compactMap { display -> (display: CGDirectDisplayID, readback: GammaReadback)? in
+            let readback = readGamma(display)
+            return readback == .zero ? nil : (display, readback)
+        }
+        let allBlack = !displays.isEmpty && unverified.isEmpty && displays == onlineDisplayIDs()
+        stability.record(allBlack: allBlack, at: ProcessInfo.processInfo.systemUptime)
+        for (display, _) in unverified {
             let capacity = CGDisplayGammaTableCapacity(display)
             guard capacity > 0 else { continue }
             let zeros = [CGGammaValue](repeating: 0, count: Int(capacity))
             CGSetDisplayTransferByTable(display, capacity, zeros, zeros, zeros)
+        }
+        guard let previousBlackSince, previousBlackSince != stability.blackSince else { return }
+        if online == nil {
+            gammaLog.notice("Gamma stability reset because the online display list was unavailable")
+        } else if displaySetChanged {
+            gammaLog.notice("Gamma stability reset because the online display set changed")
+        } else if !unverified.isEmpty {
+            let unavailable = unverified.filter { $0.readback == .unavailable }.count
+            let nonzero = unverified.count - unavailable
+            gammaLog.notice("Gamma stability reset after readback found \(nonzero) displays with nonzero gamma and \(unavailable) with unavailable gamma")
+        } else if !allBlack {
+            gammaLog.notice("Gamma stability reset because the online display list could not be confirmed after readback")
+        } else {
+            gammaLog.notice("Gamma stability reset because the sampling gap exceeded 250 ms")
         }
     }
 }

@@ -6,6 +6,18 @@ public enum GammaCondition {
     case black(since: TimeInterval)
 }
 
+public enum CoverObservation: Equatable {
+    case coverRequired(Reason)
+    case recovering(since: TimeInterval)
+
+    public enum Reason: String {
+        case gammaInactive = "gamma protection was inactive"
+        case gammaUnverified = "gamma protection could not be verified"
+        case gammaContinuityChanged = "the start time of continuous zero gamma changed"
+        case incompleteWindowCoverage = "full display coverage could not be verified"
+    }
+}
+
 public enum EmergencyCoverState {
     case starting(deadline: TimeInterval)
     case monitoring(blackSince: TimeInterval)
@@ -34,30 +46,35 @@ public enum EmergencyCoverState {
         self = .covering(verifiedSince: nil)
     }
 
-    public mutating func observe(_ gamma: GammaCondition, allCovered: Bool, at now: TimeInterval) {
-        if case .handoff = self { return }
-        if case .starting(let deadline) = self, case .idle = gamma, now < deadline { return }
+    @discardableResult
+    public mutating func observe(_ gamma: GammaCondition, allCovered: Bool, at now: TimeInterval) -> CoverObservation? {
+        if case .handoff = self { return nil }
+        if case .starting(let deadline) = self, case .idle = gamma, now < deadline { return nil }
         guard case .black(let blackSince) = gamma else {
             requireCover()
-            return
+            if case .idle = gamma { return .coverRequired(.gammaInactive) }
+            return .coverRequired(.gammaUnverified)
         }
         if case .monitoring(let previousBlackSince) = self, previousBlackSince != blackSince {
             requireCover()
-            return
+            return .coverRequired(.gammaContinuityChanged)
         }
         guard case .covering(let verifiedSince) = self else {
             self = .monitoring(blackSince: blackSince)
-            return
+            return nil
         }
         guard allCovered else {
             requireCover()
-            return
+            return .coverRequired(.incompleteWindowCoverage)
         }
         let since = verifiedSince ?? now
-        if now - max(since, blackSince) >= 6 {
+        let recoveryStartedAt = max(since, blackSince)
+        if now - recoveryStartedAt >= 6 {
             self = .monitoring(blackSince: blackSince)
+            return nil
         } else {
             self = .covering(verifiedSince: since)
+            return .recovering(since: recoveryStartedAt)
         }
     }
 }

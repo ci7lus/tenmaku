@@ -1,5 +1,8 @@
 import AppKit
+import OSLog
 import TenmakuShared
+
+private let coverLog = Logger(subsystem: "jp.pronama.tenmaku", category: "display-shielding")
 
 final class CoverLayer: NSObject, CoverControl, @unchecked Sendable {
     private var windows: [CGDirectDisplayID: NSWindow] = [:]
@@ -16,21 +19,29 @@ final class CoverLayer: NSObject, CoverControl, @unchecked Sendable {
     private var pendingSample: (number: Int, startedAt: TimeInterval)?
     private var nextConnectionAttempt: TimeInterval = 0
     private var lastPollAt: TimeInterval?
+    private var lastRecoveryStartedAt: TimeInterval?
 
     override init() {
         super.init()
-        let result = CGDisplayRegisterReconfigurationCallback({ _, flags, context in
+        let result = CGDisplayRegisterReconfigurationCallback({ display, flags, context in
             guard let context else { return }
             let layer = Unmanaged<CoverLayer>.fromOpaque(context).takeUnretainedValue()
             let beginning = flags.contains(.beginConfigurationFlag)
-            DispatchQueue.main.async { layer.configurationChanged(beginning: beginning) }
+            let flagValue = flags.rawValue
+            DispatchQueue.main.async {
+                let phase = beginning ? "start" : "completion"
+                let reason = "Quartz display reconfiguration \(phase) (display \(display), flags \(flagValue))"
+                layer.configurationChanged(beginning: beginning, reason: reason)
+            }
         }, Unmanaged.passUnretained(self).toOpaque())
         observesQuartz = result == .success
 
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.configurationChanged(beginning: nil) }
+            MainActor.assumeIsolated {
+                self?.configurationChanged(beginning: nil, reason: "AppKit screen parameters changed")
+            }
         }
     }
 
@@ -49,10 +60,12 @@ final class CoverLayer: NSObject, CoverControl, @unchecked Sendable {
 
     func restoreCover(reply: @escaping @Sendable (NSError?) -> Void) {
         DispatchQueue.main.async { [self] in
+            let reason = "cover monitoring was restored"
             if state == nil {
                 startMonitoring(.covering(verifiedSince: nil))
+                recordCoverRequirement(reason, wasCovering: false)
             } else {
-                requireCover()
+                requireCover(because: reason)
             }
             reply(nil)
         }
@@ -60,12 +73,15 @@ final class CoverLayer: NSObject, CoverControl, @unchecked Sendable {
 
     func holdForHandoff(reply: @escaping @Sendable (Bool) -> Void) {
         DispatchQueue.main.async { [self] in
+            let wasCovering = state?.needsCover == true
             if state == nil {
                 startMonitoring(.handoff)
             } else {
                 state = .handoff
                 reconcile()
             }
+            lastRecoveryStartedAt = nil
+            recordCoverRequirement("handoff to the macOS session lock", wasCovering: wasCovering)
             reply(!reconfiguring && allCovered())
         }
     }
@@ -122,20 +138,32 @@ final class CoverLayer: NSObject, CoverControl, @unchecked Sendable {
     }
 
     @MainActor
-    private func configurationChanged(beginning: Bool?) {
+    private func configurationChanged(beginning: Bool?, reason: String) {
         if let beginning { reconfiguring = beginning }
         topologyRevision += 1
-        requireCover()
+        requireCover(because: reason)
     }
 
     @MainActor
-    private func requireCover() {
+    private func requireCover(because reason: String) {
         guard var state else { return }
+        let wasCovering = state.needsCover
         // Bring the windows for known displays to the front before reading the updated display list.
-        if !state.needsCover { windows.values.forEach { $0.orderFrontRegardless() } }
+        if !wasCovering { windows.values.forEach { $0.orderFrontRegardless() } }
         state.requireCover()
         self.state = state
         reconcile()
+        recordCoverRequirement(reason, wasCovering: wasCovering)
+    }
+
+    @MainActor
+    private func recordCoverRequirement(_ reason: String, wasCovering: Bool) {
+        if !wasCovering {
+            coverLog.notice("Black window cover activated due to \(reason, privacy: .public)")
+        } else if lastRecoveryStartedAt != nil {
+            coverLog.notice("Cover recovery wait reset due to \(reason, privacy: .public)")
+        }
+        lastRecoveryStartedAt = nil
     }
 
     @MainActor
@@ -145,24 +173,25 @@ final class CoverLayer: NSObject, CoverControl, @unchecked Sendable {
         peer.setCodeSigningRequirement(LayerService.gamma.signingRequirement)
         connectionGeneration += 1
         let generation = connectionGeneration
-        let lost: @Sendable () -> Void = { [weak self] in
-            Task { @MainActor in self?.connectionLost(generation: generation) }
+        peer.interruptionHandler = { [weak self] in
+            Task { @MainActor in self?.connectionLost(generation: generation, reason: "gamma XPC connection interrupted") }
         }
-        peer.interruptionHandler = lost
-        peer.invalidationHandler = lost
+        peer.invalidationHandler = { [weak self] in
+            Task { @MainActor in self?.connectionLost(generation: generation, reason: "gamma XPC connection invalidated") }
+        }
         connection = peer
         peer.resume()
         return peer
     }
 
     @MainActor
-    private func connectionLost(generation: Int) {
+    private func connectionLost(generation: Int, reason: String) {
         guard generation == connectionGeneration, let connection else { return }
         if armReply != nil, state?.canAbortArming == true {
             stop()
             return
         }
-        requireCover()
+        requireCover(because: reason)
         self.connection = nil
         pendingSample = nil
         nextConnectionAttempt = ProcessInfo.processInfo.systemUptime + 0.25
@@ -175,7 +204,7 @@ final class CoverLayer: NSObject, CoverControl, @unchecked Sendable {
         guard let state else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if let lastPollAt, now - lastPollAt > 0.25, state.isReady || state.needsCover {
-            requireCover()
+            requireCover(because: "cover monitoring paused for \(now - lastPollAt) seconds")
         } else if state.needsCover {
             reconcile()
         }
@@ -183,7 +212,7 @@ final class CoverLayer: NSObject, CoverControl, @unchecked Sendable {
         if let pendingSample {
             let timeout = armReply == nil ? 0.25 : 2
             if now - pendingSample.startedAt >= timeout {
-                connectionLost(generation: connectionGeneration)
+                connectionLost(generation: connectionGeneration, reason: "gamma XPC response timed out")
             }
             return
         }
@@ -195,9 +224,9 @@ final class CoverLayer: NSObject, CoverControl, @unchecked Sendable {
         let number = sampleNumber
         pendingSample = (number, now)
         guard let health = peer.remoteObjectProxyWithErrorHandler({ [weak self] _ in
-            Task { @MainActor in self?.connectionLost(generation: generation) }
+            Task { @MainActor in self?.connectionLost(generation: generation, reason: "gamma XPC request failed") }
         }) as? GammaHealth else {
-            connectionLost(generation: generation)
+            connectionLost(generation: generation, reason: "gamma XPC proxy unavailable")
             return
         }
         health.sample { [weak self] active, blackSince in
@@ -213,7 +242,7 @@ final class CoverLayer: NSObject, CoverControl, @unchecked Sendable {
         let now = ProcessInfo.processInfo.systemUptime
         let timeout = armReply == nil ? 0.25 : 2
         guard now - pendingSample.startedAt < timeout else {
-            connectionLost(generation: connectionGeneration)
+            connectionLost(generation: connectionGeneration, reason: "gamma XPC response arrived after its deadline")
             return
         }
         self.pendingSample = nil
@@ -230,12 +259,24 @@ final class CoverLayer: NSObject, CoverControl, @unchecked Sendable {
         }
         let wasCovering = state.needsCover
         let covered = if case .black = condition, wasCovering { allCovered() } else { false }
-        state.observe(condition, allCovered: covered, at: now)
+        let observation = state.observe(condition, allCovered: covered, at: now)
         self.state = state
         if state.needsCover && !wasCovering {
             reconcile()
         } else if !state.needsCover && wasCovering {
             hideWindows()
+        }
+        switch observation {
+        case .coverRequired(let reason):
+            recordCoverRequirement(reason.rawValue, wasCovering: wasCovering)
+        case .recovering(let since):
+            if let lastRecoveryStartedAt, lastRecoveryStartedAt < since {
+                let reason = CoverObservation.Reason.gammaContinuityChanged.rawValue
+                coverLog.notice("Cover recovery wait reset due to \(reason, privacy: .public)")
+            }
+            lastRecoveryStartedAt = since
+        case nil:
+            lastRecoveryStartedAt = nil
         }
     }
 
@@ -267,6 +308,7 @@ final class CoverLayer: NSObject, CoverControl, @unchecked Sendable {
         timer = nil
         pendingSample = nil
         lastPollAt = nil
+        lastRecoveryStartedAt = nil
         let peer = connection
         connection = nil
         peer?.invalidate()
