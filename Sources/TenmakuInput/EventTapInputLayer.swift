@@ -1,13 +1,18 @@
+import AppKit
 import ApplicationServices
 import Carbon
 import CoreGraphics
 import Foundation
 import IOKit.hid
 import IOKit.pwr_mgt
+import OSLog
 import TenmakuShared
+
+private let unlockLog = Logger(subsystem: "jp.pronama.tenmaku", category: "unlock")
 
 /// Unprivileged input control that runs independently of the UI.
 final class EventTapInputLayer: NSObject, InputControl, @unchecked Sendable {
+    private let releaseCue = NSSound(named: "Tink")
     private var filter = SessionInputFilter()
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
@@ -143,8 +148,10 @@ final class EventTapInputLayer: NSObject, InputControl, @unchecked Sendable {
                 guard generation == current, filter.isDraining else { return }
                 // Keep the display shielded if Secure Event Input prevented receiving a release and the user still cannot interact.
                 // Keep filtering here so the UI can maintain shielding and hand off to the system lock.
+                logReleaseWait("Input release wait timed out")
                 finishReleases(LayerFailure.inputReleaseUnconfirmed.error())
             }
+            logReleaseWait("Waiting for input release")
         }
     }
 
@@ -157,7 +164,19 @@ final class EventTapInputLayer: NSObject, InputControl, @unchecked Sendable {
     }
 
     func takeUnlockRequest(reply: @escaping @Sendable (Bool) -> Void) {
-        DispatchQueue.main.async { [self] in reply(filter.takeUnlockRequest(now: ProcessInfo.processInfo.systemUptime)) }
+        DispatchQueue.main.async { [self] in
+            switch filter.takeUnlockHoldUpdate(now: ProcessInfo.processInfo.systemUptime) {
+            case .awaitingRelease:
+                let cueStarted = releaseCue?.play() == true
+                unlockLog.notice("Unlock hold reached. Waiting for the key to be released. cueStarted=\(cueStarted)")
+                reply(false)
+            case .readyForAuthentication:
+                unlockLog.notice("Unlock trigger key release observed")
+                reply(true)
+            case nil:
+                reply(false)
+            }
+        }
     }
 
     func takeEscapeRequest(reply: @escaping @Sendable (Bool) -> Void) {
@@ -192,16 +211,27 @@ final class EventTapInputLayer: NSObject, InputControl, @unchecked Sendable {
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             // Report the interruption to the monitor so it can hand off to the system lock.
+            let firstFault = !faulted
             faulted = true
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            if firstFault {
+                let reason = type == .tapDisabledByTimeout ? "timeout" : "user input"
+                unlockLog.notice("Session event tap was disabled. reason=\(reason, privacy: .public)")
+            }
             return Unmanaged.passUnretained(event)
         }
         let pass = filter.handle(type: type, event: event, now: ProcessInfo.processInfo.systemUptime)
         if !filter.isEngaged && !filter.isDraining {
             removeTap()
+            if !releaseReplies.isEmpty { unlockLog.notice("Input release wait completed") }
             finishReleases(nil)
         }
         return pass ? Unmanaged.passUnretained(event) : nil
+    }
+
+    private func logReleaseWait(_ event: String) {
+        let secureEventInput = IsSecureEventInputEnabled()
+        unlockLog.notice("\(event, privacy: .public). trackedKeys=\(self.filter.pressedKeyCount) trackedButtons=\(self.filter.pressedButtonCount) secureEventInput=\(secureEventInput)")
     }
 
     private func stop(afterSessionLock: Bool = false) {

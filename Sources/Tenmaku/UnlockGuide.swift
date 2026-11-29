@@ -24,7 +24,12 @@ enum UnlockGuide {
         return inputMode == .eventTap ? message + "\n" + L10n.unlockSecureEventInput() : message
     }
 
-    nonisolated static func touchIDMessage(seconds: Int, unlockKey: UnlockKey) -> String {
+    nonisolated static func touchIDMessage(seconds: Int, inputMode: InputProtectionMode, unlockKey: UnlockKey) -> String {
+        if inputMode == .eventTap {
+            let duration = L10n.settingsUnlockHoldSeconds(seconds)
+            if unlockKey == .any { return L10n.unlockGuideHelperlessMessage(duration) }
+            return L10n.unlockGuideHelperlessSelectedKeyMessage(unlockKey.title, duration)
+        }
         if unlockKey == .any { return L10n.unlockGuideMessage(seconds) }
         return L10n.unlockGuideSelectedKeyMessage(unlockKey.title, L10n.settingsUnlockHoldSeconds(seconds))
     }
@@ -33,7 +38,7 @@ enum UnlockGuide {
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = L10n.unlockGuideTitle()
-        alert.informativeText = touchIDMessage(seconds: Int(holdDurations.unlockSeconds), unlockKey: unlockKey)
+        alert.informativeText = touchIDMessage(seconds: Int(holdDurations.unlockSeconds), inputMode: inputMode, unlockKey: unlockKey)
             + "\n\n" + escapeMessage(seconds: Int(holdDurations.escapeSeconds), inputMode: inputMode)
         alert.addButton(withTitle: L10n.protectionStart())
         alert.addButton(withTitle: L10n.commonCancel()).keyEquivalent = "\u{1b}"

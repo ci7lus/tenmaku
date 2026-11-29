@@ -1438,19 +1438,19 @@
       }
     },
     "settings.unlock_hold_message": {
-      "comment": "Holding the key requests authentication. Successful Touch ID authentication ends shielding.",
+      "comment": "Describes the hold duration in General settings for both helper modes.",
       "extractionState": "manual",
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "遮蔽中、ここで指定した秒数遮蔽解除キーを長押しすると、Touch ID認証に遷移します。"
+            "value": "Touch IDで遮蔽を解除するときに、遮蔽解除キーを長押しする時間です。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "While shielding is active, hold the shielding release key for the number of seconds set here to start Touch ID authentication."
+            "value": "How long to hold the shielding release key when ending shielding with Touch ID."
           }
         }
       }
@@ -1924,6 +1924,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "Without the helper, key holds for Touch ID and Esc cannot be detected while Secure Event Input is active, such as in a password field."
+          }
+        }
+      }
+    },
+    "unlock_guide.helperless_message": {
+      "comment": "Guide for the default release key without the helper. The argument is the duration with its unit. The first sound is only played if the key is still held.",
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esc以外のキーを%@間長押しします。押している間に音が鳴ったらキーを離してください。キーを離した後に音が鳴ったら、Touch IDセンサーに触れてください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hold any key except Esc for %@. If you hear a sound while holding it, release the key. Touch the Touch ID sensor when you hear the sound after releasing the key."
+          }
+        }
+      }
+    },
+    "unlock_guide.helperless_selected_key_message": {
+      "comment": "Guide for a custom release key without the helper. The arguments are the display name of the key and the duration with its unit.",
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@キーを%@間長押しします。押している間に音が鳴ったらキーを離してください。キーを離した後に音が鳴ったら、Touch IDセンサーに触れてください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hold %@ for %@. If you hear a sound while holding it, release the key. Touch the Touch ID sensor when you hear the sound after releasing the key."
           }
         }
       }

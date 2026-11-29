@@ -426,6 +426,14 @@ enum L10n {
         String(format: bundle.localizedString(forKey: "unlock.secure_event_input", value: nil, table: nil), locale: locale, arguments: [])
     }
 
+    static func unlockGuideHelperlessMessage(_ arg1: String, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(format: bundle.localizedString(forKey: "unlock_guide.helperless_message", value: nil, table: nil), locale: locale, arguments: [arg1])
+    }
+
+    static func unlockGuideHelperlessSelectedKeyMessage(_ arg1: String, _ arg2: String, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(format: bundle.localizedString(forKey: "unlock_guide.helperless_selected_key_message", value: nil, table: nil), locale: locale, arguments: [arg1, arg2])
+    }
+
     static func unlockGuideHideNextTime(bundle: Bundle = .main, locale: Locale = .current) -> String {
         String(format: bundle.localizedString(forKey: "unlock_guide.hide_next_time", value: nil, table: nil), locale: locale, arguments: [])
     }

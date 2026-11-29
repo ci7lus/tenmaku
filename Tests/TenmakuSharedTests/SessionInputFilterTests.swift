@@ -36,17 +36,24 @@ final class SessionInputFilterTests: XCTestCase {
         XCTAssertFalse(filter.handle(type: .keyDown, event: event(key: 0), now: 1))
         XCTAssertFalse(filter.handle(type: .flagsChanged, event: event(key: 55), now: 1))
         XCTAssertTrue(filter.handle(type: .keyDown, event: event(pid: 123, key: 49), now: 1))
-        XCTAssertFalse(filter.takeUnlockRequest(now: 4))
+        XCTAssertNil(filter.takeUnlockHoldUpdate(now: 4))
 
         XCTAssertFalse(filter.handle(type: .keyDown, event: event(key: 49), now: 5))
-        XCTAssertFalse(filter.takeUnlockRequest(now: 6.99))
-        XCTAssertTrue(filter.takeUnlockRequest(now: 7))
-        XCTAssertFalse(filter.takeUnlockRequest(now: 7.5))
+        XCTAssertNil(filter.takeUnlockHoldUpdate(now: 6.99))
+        XCTAssertEqual(filter.takeUnlockHoldUpdate(now: 7), .awaitingRelease)
+        XCTAssertTrue(filter.handle(type: .keyUp, event: event(pid: 123, key: 49), now: 7.1))
+        XCTAssertNil(filter.takeUnlockHoldUpdate(now: 7.2))
+        XCTAssertFalse(filter.handle(type: .keyUp, event: event(key: 0), now: 7.3))
+        XCTAssertNil(filter.takeUnlockHoldUpdate(now: 7.4))
+        XCTAssertFalse(filter.handle(type: .keyUp, event: event(key: 49), now: 7.5))
+        XCTAssertEqual(filter.takeUnlockHoldUpdate(now: 7.6), .readyForAuthentication)
+        XCTAssertTrue(filter.isEngaged)
+        XCTAssertNil(filter.takeUnlockHoldUpdate(now: 7.7))
 
         XCTAssertFalse(filter.handle(type: .keyDown, event: event(key: 53), now: 8))
         XCTAssertFalse(filter.takeEscapeRequest(now: 10.99))
         XCTAssertTrue(filter.takeEscapeRequest(now: 11))
-        XCTAssertFalse(filter.takeUnlockRequest(now: 11))
+        XCTAssertNil(filter.takeUnlockHoldUpdate(now: 11))
     }
 
     func testKeyboardUsageMatchesSelectedKey() {
@@ -127,25 +134,26 @@ final class SessionInputFilterTests: XCTestCase {
         try expect(filter.handle(type: .keyDown, event: event(pid: 1234, key: 1), now: 0), "A synthetic key press was blocked")
         try expect(filter.handle(type: .leftMouseDown, event: event(pid: 1234), now: 0), "A synthetic click was blocked")
         try expect(!filter.hasPressedControls, "Synthetic input counted as a physical press")
-        try expect(!filter.takeUnlockRequest(now: 60), "Synthetic input made an unlock request")
+        try expect(filter.takeUnlockHoldUpdate(now: 60) == nil, "Synthetic input made an unlock request")
         filter.release()
         try expect(!filter.isDraining, "Synthetic input left the filter draining")
     }
 
-    // Key repeat preserves the original hold start and issues only one request.
+    // Key repeat preserves the original hold start and issues one cue until the key is released.
     func testRepeatHold() throws {
         var filter = SessionInputFilter(holdDurations: InputHoldDurations(unlockSeconds: 5, escapeSeconds: 10)!)
         filter.engage()
         _ = filter.handle(type: .keyDown, event: event(key: 0), now: 10)
         _ = filter.handle(type: .keyDown, event: event(key: 0, repeating: true), now: 14)
-        try expect(!filter.takeUnlockRequest(now: 14.99), "A request was made before the hold threshold")
-        try expect(filter.takeUnlockRequest(now: 15), "Key repeat extended the required hold")
-        try expect(!filter.takeUnlockRequest(now: 20), "The same hold made repeated requests")
+        try expect(filter.takeUnlockHoldUpdate(now: 14.99) == nil, "A request was made before the hold threshold")
+        XCTAssertEqual(filter.takeUnlockHoldUpdate(now: 15), .awaitingRelease, "Key repeat extended the required hold")
+        XCTAssertNil(filter.takeUnlockHoldUpdate(now: 20), "The same hold made repeated requests")
         _ = filter.handle(type: .keyDown, event: event(key: 0, repeating: true), now: 21)
-        try expect(!filter.takeUnlockRequest(now: 30), "Key repeat made a second request")
+        try expect(filter.takeUnlockHoldUpdate(now: 30) == nil, "Key repeat made a second request")
         _ = filter.handle(type: .keyUp, event: event(key: 0), now: 31)
+        XCTAssertEqual(filter.takeUnlockHoldUpdate(now: 31.5), .readyForAuthentication)
         _ = filter.handle(type: .keyDown, event: event(key: 0), now: 32)
-        try expect(filter.takeUnlockRequest(now: 37), "Pressing the key again did not make a request")
+        XCTAssertEqual(filter.takeUnlockHoldUpdate(now: 37), .awaitingRelease, "Pressing the key again did not make a request")
     }
 
     // Request normal unlock after the configured hold duration.
@@ -153,17 +161,19 @@ final class SessionInputFilterTests: XCTestCase {
         var filter = SessionInputFilter(holdDurations: InputHoldDurations(unlockSeconds: 1.5, escapeSeconds: 10)!)
         filter.engage()
         _ = filter.handle(type: .keyDown, event: event(key: 9), now: 2)
-        try expect(!filter.takeUnlockRequest(now: 3.49), "A request was made before the configured hold threshold")
-        try expect(filter.takeUnlockRequest(now: 3.5), "The configured hold duration was ignored")
+        try expect(filter.takeUnlockHoldUpdate(now: 3.49) == nil, "A request was made before the configured hold threshold")
+        XCTAssertEqual(filter.takeUnlockHoldUpdate(now: 3.5), .awaitingRelease, "The configured hold duration was ignored")
     }
 
-    // Holding a modifier also requests normal unlock.
+    // A qualifying modifier requests authentication when its release arrives as flagsChanged.
     func testModifierHold() throws {
         var filter = SessionInputFilter(holdDurations: InputHoldDurations(unlockSeconds: 2, escapeSeconds: 10)!)
         filter.engage()
         _ = filter.handle(type: .flagsChanged, event: event(key: 55), now: 1)
-        try expect(filter.takeUnlockRequest(now: 3), "The filter missed a Command hold")
-        try expect(!filter.takeUnlockRequest(now: 4), "A single Command hold made multiple requests")
+        XCTAssertEqual(filter.takeUnlockHoldUpdate(now: 3), .awaitingRelease, "The filter missed a Command hold")
+        try expect(filter.takeUnlockHoldUpdate(now: 4) == nil, "A single Command hold made multiple requests")
+        XCTAssertFalse(filter.handle(type: .flagsChanged, event: event(key: 55), now: 4.1))
+        XCTAssertEqual(filter.takeUnlockHoldUpdate(now: 4.2), .readyForAuthentication)
     }
 
     // Track the left, right, and additional mouse buttons independently.
@@ -188,7 +198,7 @@ final class SessionInputFilterTests: XCTestCase {
         filter.engage()
         _ = filter.handle(type: .keyDown, event: event(key: 8), now: 1)
         _ = filter.handle(type: .keyUp, event: event(key: 8), now: 2.9)
-        try expect(!filter.takeUnlockRequest(now: 100), "A released key made a request")
+        try expect(filter.takeUnlockHoldUpdate(now: 100) == nil, "A released key made a request")
         try expect(!filter.hasPressedControls, "A released key remained tracked as pressed")
     }
 
@@ -201,7 +211,7 @@ final class SessionInputFilterTests: XCTestCase {
             try expect(!filter.takeEscapeRequest(now: 4 + escapeSeconds - 0.01), "A request was made before the configured Esc hold threshold")
             try expect(filter.takeEscapeRequest(now: 4 + escapeSeconds), "The configured Esc hold duration was ignored")
             try expect(!filter.takeEscapeRequest(now: 100), "A single Esc hold made multiple requests")
-            try expect(!filter.takeUnlockRequest(now: 100), "Esc requested normal unlock")
+            try expect(filter.takeUnlockHoldUpdate(now: 100) == nil, "Esc requested normal unlock")
         }
     }
 
@@ -210,7 +220,7 @@ final class SessionInputFilterTests: XCTestCase {
         var filter = SessionInputFilter(holdDurations: InputHoldDurations(unlockSeconds: 1, escapeSeconds: 10)!)
         filter.engage()
         _ = filter.handle(type: .keyDown, event: event(key: 53), now: 4)
-        try expect(!filter.takeUnlockRequest(now: 5), "Esc requested normal unlock")
+        try expect(filter.takeUnlockHoldUpdate(now: 5) == nil, "Esc requested normal unlock")
         try expect(!filter.takeEscapeRequest(now: 13.99), "A request was made before the Esc hold threshold")
         try expect(filter.takeEscapeRequest(now: 14), "Holding Esc for 10 seconds did not make a request")
         try expect(!filter.takeEscapeRequest(now: 20), "A single Esc hold made multiple requests")
@@ -222,8 +232,19 @@ final class SessionInputFilterTests: XCTestCase {
         filter.engage()
         _ = filter.handle(type: .keyDown, event: event(key: 0), now: 0)
         _ = filter.handle(type: .keyUp, event: event(key: 0), now: 5.1)
-        try expect(filter.takeUnlockRequest(now: 5.2), "The request from holding for more than 5 seconds disappeared on release")
-        try expect(!filter.takeUnlockRequest(now: 5.3), "The same hold returned another request")
+        try expect(filter.takeUnlockHoldUpdate(now: 5.2) == .readyForAuthentication, "The request from holding for more than 5 seconds disappeared on release")
+        try expect(filter.takeUnlockHoldUpdate(now: 5.3) == nil, "The same hold returned another request")
+    }
+
+    func testRepressingUnlockKeyBeforePollCancelsEarlierRequest() throws {
+        var filter = SessionInputFilter()
+        filter.engage()
+        _ = filter.handle(type: .keyDown, event: event(key: 0), now: 0)
+        _ = filter.handle(type: .keyUp, event: event(key: 0), now: 5.1)
+        _ = filter.handle(type: .keyDown, event: event(key: 0), now: 5.2)
+        XCTAssertNil(filter.takeUnlockHoldUpdate(now: 5.3))
+        _ = filter.handle(type: .keyUp, event: event(key: 0), now: 10.3)
+        XCTAssertEqual(filter.takeUnlockHoldUpdate(now: 10.4), .readyForAuthentication)
     }
 
     // Releasing a regular key just before the threshold leaves no request.
@@ -232,7 +253,7 @@ final class SessionInputFilterTests: XCTestCase {
         filter.engage()
         _ = filter.handle(type: .keyDown, event: event(key: 0), now: 0)
         _ = filter.handle(type: .keyUp, event: event(key: 0), now: 4.9)
-        try expect(!filter.takeUnlockRequest(now: 5.2), "A hold shorter than 5 seconds left a request")
+        try expect(filter.takeUnlockHoldUpdate(now: 5.2) == nil, "A hold shorter than 5 seconds left a request")
     }
 
     // Keep the Esc request until the next poll when Esc is released after the threshold.
@@ -241,7 +262,7 @@ final class SessionInputFilterTests: XCTestCase {
         filter.engage()
         _ = filter.handle(type: .keyDown, event: event(key: 53), now: 0)
         _ = filter.handle(type: .keyUp, event: event(key: 53), now: 10.1)
-        try expect(!filter.takeUnlockRequest(now: 10.2), "Esc left a normal unlock request")
+        try expect(filter.takeUnlockHoldUpdate(now: 10.2) == nil, "Esc left a normal unlock request")
         try expect(filter.takeEscapeRequest(now: 10.2), "The request from holding Esc for more than 10 seconds disappeared on release")
         try expect(!filter.takeEscapeRequest(now: 10.3), "The same Esc hold returned another request")
     }
@@ -262,7 +283,7 @@ final class SessionInputFilterTests: XCTestCase {
         _ = filter.handle(type: .keyDown, event: event(key: 0), now: 0)
         _ = filter.handle(type: .keyUp, event: event(key: 0), now: 5.1)
         filter.release()
-        try expect(!filter.takeUnlockRequest(now: 5.2), "A pending request remained after unlock")
+        try expect(filter.takeUnlockHoldUpdate(now: 5.2) == nil, "A pending request remained after unlock")
         filter.engage()
         _ = filter.handle(type: .keyDown, event: event(key: 53), now: 6)
         _ = filter.handle(type: .keyUp, event: event(key: 53), now: 16.1)
@@ -278,7 +299,7 @@ final class SessionInputFilterTests: XCTestCase {
         try expect(filter.hasPressedControls, "The filter missed the Shift press")
         _ = filter.handle(type: .flagsChanged, event: event(key: 56), now: 2)
         try expect(!filter.hasPressedControls, "The filter missed the Shift release")
-        try expect(!filter.takeUnlockRequest(now: 100), "A released Shift key made a request")
+        try expect(filter.takeUnlockHoldUpdate(now: 100) == nil, "A released Shift key made a request")
     }
 
     // Toggling Caps Lock leaves no hold or drain state.
@@ -286,7 +307,7 @@ final class SessionInputFilterTests: XCTestCase {
         var filter = SessionInputFilter()
         filter.engage(pressedKeys: [57])
         _ = filter.handle(type: .flagsChanged, event: event(key: 57), now: 0)
-        try expect(!filter.takeUnlockRequest(now: 100), "Toggling Caps Lock made a request")
+        try expect(filter.takeUnlockHoldUpdate(now: 100) == nil, "Toggling Caps Lock made a request")
         filter.release()
         try expect(!filter.isDraining && !filter.hasPressedControls, "Toggling Caps Lock left the filter draining")
     }
@@ -296,14 +317,17 @@ final class SessionInputFilterTests: XCTestCase {
         var filter = SessionInputFilter()
         filter.engage(pressedKeys: [12], pressedButtons: [0])
         try expect(filter.isEngaged && filter.hasPressedControls, "The filter lost track of a press from before engagement")
-        try expect(!filter.takeUnlockRequest(now: 100), "A press from before engagement made a new unlock request")
+        try expect(filter.takeUnlockHoldUpdate(now: 100) == nil, "A press from before engagement made a new unlock request")
         filter.release()
         try expect(!filter.isEngaged && filter.isDraining, "Held input was unblocked on unlock")
+        try expect(filter.pressedKeyCount == 1 && filter.pressedButtonCount == 1, "Release diagnostics did not report both held controls")
         try expect(!filter.handle(type: .keyDown, event: event(key: 12, repeating: true), now: 10000), "Repeat events from a held key passed through")
         try expect(!filter.handle(type: .keyUp, event: event(key: 12), now: 10001), "Release of a held key passed through")
         try expect(filter.isDraining, "Draining ended while a button was still held")
+        try expect(filter.pressedKeyCount == 0 && filter.pressedButtonCount == 1, "Release diagnostics did not distinguish keys from buttons")
         try expect(!filter.handle(type: .leftMouseUp, event: event(), now: 10002), "Release of a held button passed through")
         try expect(!filter.isDraining && !filter.hasPressedControls, "The filter kept draining after all controls were released")
+        try expect(filter.pressedKeyCount == 0 && filter.pressedButtonCount == 0, "Release diagnostics retained a released control")
         try expect(filter.handle(type: .keyDown, event: event(key: 12), now: 10003), "A new key press was blocked after draining")
     }
 
@@ -340,12 +364,12 @@ final class SessionInputFilterTests: XCTestCase {
         filter.release()
         filter.engage()
         try expect(filter.isEngaged && !filter.isDraining && filter.hasPressedControls, "The filter lost track of held input on reengagement")
-        try expect(!filter.takeUnlockRequest(now: 100), "An earlier hold made a request after reengaging")
+        try expect(filter.takeUnlockHoldUpdate(now: 100) == nil, "An earlier hold made a request after reengaging")
         _ = filter.handle(type: .keyUp, event: event(key: 1), now: 101)
         _ = filter.handle(type: .keyDown, event: event(key: 1), now: 102)
-        try expect(filter.takeUnlockRequest(now: 107), "A new hold did not make a request after reengaging")
+        XCTAssertEqual(filter.takeUnlockHoldUpdate(now: 107), .awaitingRelease, "A new hold did not make a request after reengaging")
         filter.release()
-        try expect(!filter.takeUnlockRequest(now: 200) && !filter.takeEscapeRequest(now: 200), "A request remained after unlock")
+        try expect(filter.takeUnlockHoldUpdate(now: 200) == nil && !filter.takeEscapeRequest(now: 200), "A request remained after unlock")
     }
 
     // Pass out-of-scope events while the filter is engaged.

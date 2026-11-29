@@ -74,7 +74,7 @@ Verify the display configuration, Touch ID availability, and input readiness. In
 2. The helper signals the main app. With a fresh `LAContext` for the request, the main app requests `.deviceOwnerAuthenticationWithBiometrics`. Set `localizedFallbackTitle` to an empty string.
 3. After verifying successful authentication for the current request, unblock input, stop monitoring and remove the concealment windows, then restore gamma. Verify that monitoring has stopped before restoring ColorSync settings with `CGDisplayRestoreColorSyncSettings`. This keeps black windows from appearing when gamma is restored during a normal unlock.
 
-Without the helper, user-level input control makes the same unlock request. Secure Event Input prevents detection of key holds, so an authorized path such as Codex can also request Touch ID for the current unlock via **Unlock…** in the menu or General settings. Keep protections in place until the user authenticates.
+Without the helper, user-level input control plays a release cue if the unlock key is still held at the threshold. It signals the main app only after it observes release of the qualifying key. The main app then plays the Touch ID cue and requests authentication. Secure Event Input prevents detection of key holds, so an authorized path such as Codex can also request Touch ID for the current unlock via **Unlock…** in the menu or General settings. Keep protections in place until the user authenticates.
 
 ## Handoff to the session lock
 

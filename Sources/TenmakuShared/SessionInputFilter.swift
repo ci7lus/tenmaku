@@ -5,9 +5,15 @@ import Foundation
 /// Classify events and track held controls. The caller owns tap installation and event delivery.
 /// Pass monotonic uptime. Block PIDs of zero or less because they are indistinguishable from physical input.
 public struct SessionInputFilter {
-    private struct Hold {
-        let startedAt: TimeInterval
-        var requested = false
+    public enum UnlockHoldUpdate: Equatable {
+        case awaitingRelease
+        case readyForAuthentication
+    }
+
+    private enum Hold {
+        case timing(since: TimeInterval)
+        case awaitingReleaseCue
+        case qualified
     }
 
     private let holdDurations: InputHoldDurations
@@ -15,12 +21,14 @@ public struct SessionInputFilter {
     private var pressedKeys: Set<CGKeyCode> = []
     private var pressedButtons: Set<Int64> = []
     private var holds: [CGKeyCode: Hold] = [:]
-    private var unlockRequested = false
+    private var releasedUnlockKeys: Set<CGKeyCode> = []
     private var escapeRequested = false
 
     public private(set) var isEngaged = false
     public var isDraining: Bool { !isEngaged && hasPressedControls }
     public var hasPressedControls: Bool { !pressedKeys.isEmpty || !pressedButtons.isEmpty }
+    public var pressedKeyCount: Int { pressedKeys.count }
+    public var pressedButtonCount: Int { pressedButtons.count }
 
     public init(holdDurations: InputHoldDurations = .standard, unlockKey: UnlockKey = .any) {
         self.holdDurations = holdDurations
@@ -32,7 +40,7 @@ public struct SessionInputFilter {
         self.pressedKeys.formUnion(pressedKeys.subtracting([57]))
         self.pressedButtons.formUnion(pressedButtons)
         holds.removeAll()
-        unlockRequested = false
+        releasedUnlockKeys.removeAll()
         escapeRequested = false
         isEngaged = true
     }
@@ -40,7 +48,7 @@ public struct SessionInputFilter {
     public mutating func release(afterSessionLock: Bool = false) {
         isEngaged = false
         holds.removeAll()
-        unlockRequested = false
+        releasedUnlockKeys.removeAll()
         escapeRequested = false
         if afterSessionLock {
             pressedKeys = []
@@ -77,13 +85,13 @@ public struct SessionInputFilter {
         case .keyUp:
             let code = CGKeyCode(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
             pressedKeys.remove(code)
-            holds.removeValue(forKey: code)
+            endHold(for: code)
         case .flagsChanged:
             let code = CGKeyCode(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
             // Caps Lock reports a toggle without creating a held state.
             guard [54, 55, 56, 58, 59, 60, 61, 62, 63].contains(code) else { return false }
             if pressedKeys.remove(code) != nil {
-                holds.removeValue(forKey: code)
+                endHold(for: code)
             } else {
                 pressedKeys.insert(code)
                 if isEngaged { beginHold(for: code, now: now) }
@@ -106,11 +114,18 @@ public struct SessionInputFilter {
         return false
     }
 
-    public mutating func takeUnlockRequest(now: TimeInterval) -> Bool {
+    public mutating func takeUnlockHoldUpdate(now: TimeInterval) -> UnlockHoldUpdate? {
         settleDueHolds(now: now)
-        let requested = unlockRequested
-        unlockRequested = false
-        return requested
+        let readyForAuthentication = releasedUnlockKeys.contains { !pressedKeys.contains($0) }
+        releasedUnlockKeys.removeAll()
+        var needsReleaseCue = false
+        for (code, hold) in holds {
+            guard case .awaitingReleaseCue = hold else { continue }
+            holds[code] = .qualified
+            needsReleaseCue = true
+        }
+        if readyForAuthentication { return .readyForAuthentication }
+        return needsReleaseCue ? .awaitingRelease : nil
     }
 
     public mutating func takeEscapeRequest(now: TimeInterval) -> Bool {
@@ -121,19 +136,29 @@ public struct SessionInputFilter {
     }
 
     private mutating func beginHold(for code: CGKeyCode, now: TimeInterval) {
+        releasedUnlockKeys.remove(code)
         if Int(code) == kVK_Escape || unlockKey.matches(virtualKey: code) {
-            holds[code] = Hold(startedAt: now)
+            holds[code] = .timing(since: now)
         }
+    }
+
+    private mutating func endHold(for code: CGKeyCode) {
+        guard let hold = holds.removeValue(forKey: code), Int(code) != kVK_Escape else { return }
+        if case .timing = hold { return }
+        releasedUnlockKeys.insert(code)
     }
 
     private mutating func settleDueHolds(now: TimeInterval) {
         guard isEngaged else { return }
-        for (code, hold) in holds where !hold.requested {
+        for (code, hold) in holds {
+            guard case .timing(let startedAt) = hold else { continue }
             let isEscape = Int(code) == kVK_Escape
-            let duration = holdDurations.seconds(isEscape: isEscape)
-            if now - hold.startedAt >= duration {
-                holds[code]?.requested = true
-                if isEscape { escapeRequested = true } else { unlockRequested = true }
+            guard now - startedAt >= holdDurations.seconds(isEscape: isEscape) else { continue }
+            if isEscape {
+                holds[code] = .qualified
+                escapeRequested = true
+            } else {
+                holds[code] = .awaitingReleaseCue
             }
         }
     }
