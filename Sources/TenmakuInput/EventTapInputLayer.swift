@@ -1,13 +1,18 @@
+import AppKit
 import ApplicationServices
 import Carbon
 import CoreGraphics
 import Foundation
 import IOKit.hid
 import IOKit.pwr_mgt
+import OSLog
 import TenmakuShared
 
+private let unlockLog = Logger(subsystem: "jp.pronama.tenmaku", category: "unlock")
+
 /// Unprivileged input control that runs independently of the UI.
-final class EventTapInputLayer: NSObject, InputControl, @unchecked Sendable {
+final class EventTapInputLayer: NSObject, InputControl, LayerConnectionObserver, @unchecked Sendable {
+    private let releaseCue = NSSound(named: "Tink")
     private var filter = SessionInputFilter()
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
@@ -15,6 +20,9 @@ final class EventTapInputLayer: NSObject, InputControl, @unchecked Sendable {
     private var faulted = false
     private var sleepAssertion: IOPMAssertionID?
     private var generation = 0
+    private var lockID = UUID()
+    private let connectionLock = NSLock()
+    private var releaseGates: [ObjectIdentifier: InputReleaseGate] = [:]
     private var releaseReplies: [@Sendable (NSError?) -> Void] = []
 
     private static let keyTypes: [CGEventType] = [.keyDown, .keyUp, .flagsChanged]
@@ -117,6 +125,8 @@ final class EventTapInputLayer: NSObject, InputControl, @unchecked Sendable {
             CFRunLoopAddSource(CFRunLoopGetMain(), newSource, .commonModes)
             preventIdleSleep()
             generation += 1
+            lockID = UUID()
+            logInputState("Input tracking started from HID state")
             #if TENMAKU_TEST_BUILD
             let current = generation
             DispatchQueue.main.asyncAfter(deadline: .now() + testAutoReleaseSeconds) { [self] in
@@ -143,8 +153,76 @@ final class EventTapInputLayer: NSObject, InputControl, @unchecked Sendable {
                 guard generation == current, filter.isDraining else { return }
                 // Keep the display shielded if Secure Event Input prevented receiving a release and the user still cannot interact.
                 // Keep filtering here so the UI can maintain shielding and hand off to the system lock.
+                logInputState("Input release wait timed out")
                 finishReleases(LayerFailure.inputReleaseUnconfirmed.error())
             }
+            logInputState("Waiting for input release")
+        }
+    }
+
+    func connectionOpened(_ id: ObjectIdentifier) {
+        connectionLock.lock()
+        defer { connectionLock.unlock() }
+        releaseGates[id] = InputReleaseGate()
+    }
+
+    func connectionClosed(_ id: ObjectIdentifier) {
+        connectionLock.lock()
+        let gate = releaseGates.removeValue(forKey: id)
+        connectionLock.unlock()
+        gate?.invalidate()
+    }
+
+    private func currentReleaseGate() -> InputReleaseGate? {
+        guard let connection = NSXPCConnection.current() else { return nil }
+        connectionLock.lock()
+        defer { connectionLock.unlock() }
+        return releaseGates[ObjectIdentifier(connection)]
+    }
+
+    func cancelInputRelease(through authorization: Int) {
+        currentReleaseGate()?.cancel(through: authorization)
+    }
+
+    func inputReleaseState(reply: @escaping @Sendable (Data?, NSError?) -> Void) {
+        DispatchQueue.main.async { [self] in
+            guard !pointerOnly, filter.isEngaged, isHealthy else {
+                return reply(nil, LayerFailure.inputControlStopped.error())
+            }
+            guard !IsSecureEventInputEnabled() else { return reply(nil, LayerFailure.secureEventInput.error()) }
+            let state = InputReleaseState(lockID: lockID, snapshot: filter.releaseSnapshot)
+            reply(try? JSONEncoder().encode(state), nil)
+        }
+    }
+
+    func releaseIfReady(request data: Data, reply: @escaping @Sendable (Data?, NSError?) -> Void) {
+        guard let gate = currentReleaseGate(),
+              let request = try? JSONDecoder().decode(InputReleaseRequest.self, from: data) else {
+            return reply(nil, LayerFailure.inputReleaseUnconfirmed.error())
+        }
+        DispatchQueue.main.async { [self] in
+            guard !pointerOnly, filter.isEngaged, isHealthy else {
+                return reply(nil, LayerFailure.inputControlStopped.error())
+            }
+            guard !IsSecureEventInputEnabled() else { return reply(nil, LayerFailure.secureEventInput.error()) }
+            guard let snapshot = try? JSONEncoder().encode(filter.releaseSnapshot) else {
+                return reply(nil, LayerFailure.inputReleaseUnconfirmed.error())
+            }
+            let committed = gate.withAuthorization(request, lockID: lockID,
+                sessionIsUnlocked: currentSessionIsLocked() == false && consoleSessionIsLocked(uid: getuid()) == false,
+                now: ProcessInfo.processInfo.systemUptime) {
+                if filter.releaseIfReady() {
+                    logInputState("Input release confirmed after authenticated wait")
+                    stop()
+                    finishReleases(nil)
+                }
+                return true
+            }
+            guard committed == true else {
+                unlockLog.notice("Rejected stale authenticated input release. authorization=\(request.authorization)")
+                return reply(nil, LayerFailure.inputReleaseUnconfirmed.error())
+            }
+            reply(snapshot, nil)
         }
     }
 
@@ -157,7 +235,21 @@ final class EventTapInputLayer: NSObject, InputControl, @unchecked Sendable {
     }
 
     func takeUnlockRequest(reply: @escaping @Sendable (Bool) -> Void) {
-        DispatchQueue.main.async { [self] in reply(filter.takeUnlockRequest(now: ProcessInfo.processInfo.systemUptime)) }
+        DispatchQueue.main.async { [self] in
+            switch filter.takeUnlockHoldUpdate(now: ProcessInfo.processInfo.systemUptime) {
+            case .awaitingRelease:
+                let cueStarted = releaseCue?.play() == true
+                unlockLog.notice("Unlock hold reached. Waiting for the key to be released. cueStarted=\(cueStarted)")
+                logInputState("Unlock hold awaiting key release")
+                reply(false)
+            case .readyForAuthentication:
+                unlockLog.notice("Unlock trigger key release observed")
+                logInputState("Input state before requesting Touch ID")
+                reply(true)
+            case nil:
+                reply(false)
+            }
+        }
     }
 
     func takeEscapeRequest(reply: @escaping @Sendable (Bool) -> Void) {
@@ -192,19 +284,68 @@ final class EventTapInputLayer: NSObject, InputControl, @unchecked Sendable {
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             // Report the interruption to the monitor so it can hand off to the system lock.
+            let firstFault = !faulted
             faulted = true
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            if firstFault {
+                let reason = type == .tapDisabledByTimeout ? "timeout" : "user input"
+                unlockLog.notice("Session event tap was disabled. reason=\(reason, privacy: .public)")
+                logInputState("Input state after event tap interruption")
+            }
             return Unmanaged.passUnretained(event)
         }
+        let wasTracking = filter.isEngaged || filter.isDraining
+        let wasDraining = filter.isDraining
+        let keysBefore = filter.pressedKeys
         let pass = filter.handle(type: type, event: event, now: ProcessInfo.processInfo.systemUptime)
+        if wasTracking {
+            logKeyEvent(type: type, event: event, keysBefore: keysBefore, wasDraining: wasDraining, passed: pass)
+        }
         if !filter.isEngaged && !filter.isDraining {
             removeTap()
+            if !releaseReplies.isEmpty { unlockLog.notice("Input release wait completed") }
             finishReleases(nil)
         }
         return pass ? Unmanaged.passUnretained(event) : nil
     }
 
+    private func logKeyEvent(type: CGEventType, event: CGEvent, keysBefore: Set<CGKeyCode>, wasDraining: Bool, passed: Bool) {
+        let eventName: String
+        switch type {
+        case .keyDown: eventName = "keyDown"
+        case .keyUp: eventName = "keyUp"
+        case .flagsChanged: eventName = "flagsChanged"
+        default: return
+        }
+        let code = CGKeyCode(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+        let pid = event.getIntegerValueField(.eventSourceUnixProcessID)
+        let wasPressed = keysBefore.contains(code)
+        let isPressed = filter.pressedKeys.contains(code)
+        // Retain synthetic events only when they concern a key already tracked as physical input.
+        guard pid <= 0 || wasPressed else { return }
+        let repeating = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        guard type != .keyDown || !repeating || wasPressed != isPressed else { return }
+        let flags = event.flags.rawValue
+        let sourceState = event.getIntegerValueField(.eventSourceStateID)
+        let secureEventInput = IsSecureEventInputEnabled()
+        let decision = passed ? "pass-source-pid" : "block"
+        let tracking = wasPressed == isPressed ? "unchanged" : (isPressed ? "added" : "removed")
+        unlockLog.notice("Input key tracking. generation=\(self.generation) event=\(eventName, privacy: .public) keyCode=\(code) sourcePID=\(pid) sourceState=\(sourceState) flags=\(flags) repeat=\(repeating) decision=\(decision, privacy: .public) tracking=\(tracking, privacy: .public) pressedBefore=\(wasPressed) pressedAfter=\(isPressed) draining=\(wasDraining) secureEventInput=\(secureEventInput)")
+    }
+
+    private func logInputState(_ event: String) {
+        let secureEventInput = IsSecureEventInputEnabled()
+        let keys = filter.pressedKeys.sorted()
+        let keyCodes = keys.map { String($0) }.joined(separator: ",")
+        let initialKeyCodes = filter.releaseSnapshot.initialKeys.map { String($0) }.joined(separator: ",")
+        // These source-state samples are diagnostic only; they never authorize releasing input.
+        let hidDown = keys.filter { CGEventSource.keyState(.hidSystemState, key: $0) }
+            .map { String($0) }.joined(separator: ",")
+        unlockLog.notice("\(event, privacy: .public). generation=\(self.generation) trackedKeys=\(self.filter.pressedKeyCount) keyCodes=[\(keyCodes, privacy: .public)] initialKeyCodes=[\(initialKeyCodes, privacy: .public)] trackedKeysDownInHIDState=[\(hidDown, privacy: .public)] trackedButtons=\(self.filter.pressedButtonCount) engaged=\(self.filter.isEngaged) draining=\(self.filter.isDraining) secureEventInput=\(secureEventInput)")
+    }
+
     private func stop(afterSessionLock: Bool = false) {
+        logInputState(afterSessionLock ? "Input state before confirmed session lock release" : "Input state before normal release")
         generation += 1
         // The caller retries release after confirming the lock screen is present.
         // After handing off to macOS authentication, discard tracking for any release events that were missed.

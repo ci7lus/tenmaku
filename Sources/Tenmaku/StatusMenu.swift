@@ -103,12 +103,14 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         case .starting: stateItem.title = L10n.menuStarting()
         case .shielded:
             stateItem.title = protection.unlockFailure.map { L10n.menuUnlockFailed($0) } ?? L10n.menuShielded()
+        case .restoringDisplay: stateItem.title = L10n.unlockRestoringDisplay()
+        case .waitingForInputRelease: stateItem.title = protection.releaseWaitMessage ?? L10n.unlockReleaseWaiting()
         case .interrupted: stateItem.title = L10n.menuInterrupted()
         case .handingOff(let reason): stateItem.title = L10n.menuHandingOff(reason)
         case .failed(let reason): stateItem.title = L10n.menuFailed(reason)
         }
         switch state {
-        case .idle, .failed: indicator = .unlocked
+        case .idle, .failed, .restoringDisplay, .waitingForInputRelease: indicator = .unlocked
         case .starting, .shielded, .interrupted, .handingOff: indicator = .locked
         }
         startItem.isEnabled = state == .idle

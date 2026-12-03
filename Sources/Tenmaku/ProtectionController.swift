@@ -26,6 +26,10 @@ enum ProtectionState: Equatable {
     case idle
     case starting
     case shielded
+    /// Authentication succeeded; physical input stays blocked throughout display restoration.
+    case restoringDisplay
+    /// The desktop is visible, but held controls still need to be released.
+    case waitingForInputRelease
     /// The user or macOS locked the session. Keep the layers active and clear the locked state.
     case interrupted
     /// The app lock cannot continue. Waiting for the session lock to take effect.
@@ -35,7 +39,7 @@ enum ProtectionState: Equatable {
     var allowsConfiguration: Bool {
         switch self {
         case .idle, .failed: true
-        case .starting, .shielded, .interrupted, .handingOff: false
+        case .starting, .shielded, .restoringDisplay, .waitingForInputRelease, .interrupted, .handingOff: false
         }
     }
 }
@@ -45,8 +49,32 @@ private struct ActiveLockConfiguration: Codable {
     let splitInput: Bool?
 }
 
+private enum SessionLockHandoffReason: String {
+    case inputConnectionLost
+    case inputInactive
+    case inputStatusUnknown
+    case activeLockRecordMissing
+    case secureEventInputActive
+    case escapeHold
+    case displayReleaseFailed
+
+    var message: String {
+        switch self {
+        case .inputConnectionLost, .inputInactive, .inputStatusUnknown:
+            L10n.protectionInputLost()
+        case .activeLockRecordMissing, .displayReleaseFailed:
+            L10n.protectionStateUnknown()
+        case .secureEventInputActive:
+            L10n.errorSecureEventInput()
+        case .escapeHold:
+            L10n.protectionEscapeHeld()
+        }
+    }
+}
+
 private let replyTimeoutSeconds = 3.0
 private let serviceLog = Logger(subsystem: "jp.pronama.tenmaku", category: "registration")
+private let unlockLog = Logger(subsystem: "jp.pronama.tenmaku", category: "unlock")
 // The keys change before the lock screen is drawn.
 private let lockSettleDuration = Duration.milliseconds(1500)
 private let lockRetryDuration = Duration.seconds(5)
@@ -70,6 +98,11 @@ private final class Once: @unchecked Sendable {
         done = true
         return true
     }
+}
+
+enum InputReleaseResult: Sendable {
+    case snapshot(InputReleaseSnapshot)
+    case failed(String)
 }
 
 @MainActor
@@ -115,7 +148,10 @@ final class LayerClient {
         connection = nil
         lost.invalidate()
         // A disconnect alone does not prove the peer released protection.
-        if held { onLost?() }
+        if held {
+            unlockLog.notice("Layer connection lost while protection is held. service=\(self.service.rawValue, privacy: .public)")
+            onLost?()
+        }
     }
 
     /// Take over layers that are still active after the UI restarts.
@@ -173,7 +209,58 @@ final class LayerClient {
         guard held else { return nil }
         let failure = await command { $0.release(afterSessionLock: afterSessionLock, reply: $1) }
         if failure == nil { held = false }
+        unlockLog.notice("Layer release finished. service=\(self.service.rawValue, privacy: .public) handoff=\(afterSessionLock) success=\(failure == nil)")
         return failure
+    }
+
+    func inputReleaseLockID() async -> UUID? {
+        await withCheckedContinuation { continuation in
+            let once = Once()
+            let finish: @Sendable (UUID?) -> Void = { result in
+                if once.claim() { continuation.resume(returning: result) }
+            }
+            guard let input = proxy(onError: { _ in finish(nil) }) as? InputControl,
+                  let read = input.inputReleaseState else { return finish(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + replyTimeoutSeconds) { finish(nil) }
+            read { data, error in
+                guard error == nil, let data, let state = try? JSONDecoder().decode(InputReleaseState.self, from: data) else {
+                    return finish(nil)
+                }
+                finish(state.lockID)
+            }
+        }
+    }
+
+    func cancelInputRelease(through authorization: Int) {
+        guard let connection,
+              let input = connection.remoteObjectProxyWithErrorHandler({ _ in }) as? InputControl else { return }
+        input.cancelInputRelease?(through: authorization)
+    }
+
+    func confirmInputRelease() { held = false }
+
+    func releaseInputIfReady(_ request: InputReleaseRequest) async -> InputReleaseResult {
+        guard let data = try? JSONEncoder().encode(request) else { return .failed(L10n.errorInputReleaseUnconfirmed()) }
+        return await withCheckedContinuation { continuation in
+            let once = Once()
+            let finish: @Sendable (InputReleaseResult) -> Void = { result in
+                if once.claim() { continuation.resume(returning: result) }
+            }
+            guard let input = proxy(onError: { finish(.failed(L10n.connectionNoResponse($0.localizedDescription))) }) as? InputControl,
+                  let release = input.releaseIfReady else {
+                finish(.failed(L10n.errorInputReleaseUnconfirmed()))
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + replyTimeoutSeconds) { finish(.failed(L10n.connectionTimeout())) }
+            release(data) { data, error in
+                if let error { return finish(.failed(localizedLayerError(error))) }
+                guard let data, let snapshot = try? JSONDecoder().decode(InputReleaseSnapshot.self, from: data),
+                      snapshot.buttonCount >= 0 else {
+                    return finish(.failed(L10n.errorInputReleaseUnconfirmed()))
+                }
+                finish(.snapshot(snapshot))
+            }
+        }
     }
 
     private func command(_ body: (ShieldLayer, @escaping @Sendable (NSError?) -> Void) -> Void) async -> String? {
@@ -260,6 +347,7 @@ final class ProtectionController: ObservableObject {
     @Published private(set) var helperChangeFailure: String?
     @Published private var changingHelper = false
     private(set) var unlockFailure: String?
+    @Published private(set) var releaseWaitMessage: String?
     var onChange: ((ProtectionState) -> Void)?
     var onBeforeEngage: (() async -> Void)?
 
@@ -277,6 +365,8 @@ final class ProtectionController: ObservableObject {
     private let lockRecordURL: URL
     private var layerRevision = 0
     private var authentication: LAContext?
+    private var pendingInputRelease: AuthenticatedInputRelease?
+    private let releaseGuidance = InputReleaseGuidancePanel()
     // Give each request a unique number so stale or canceled attempts cannot unlock.
     private var unlockRequest = 0
 
@@ -289,7 +379,7 @@ final class ProtectionController: ObservableObject {
             input.onLost = { [weak self] in
                 guard let self else { return }
                 layerRevision += 1
-                handOffToSessionLock(L10n.protectionInputLost())
+                handOffToSessionLock(.inputConnectionLost)
             }
         }
     }
@@ -297,19 +387,30 @@ final class ProtectionController: ObservableObject {
     /// Clear the locked state while preserving the remaining layers and the unlock signal.
     private func reportDegraded(_ reason: String) {
         layerRevision += 1
+        if pendingInputRelease != nil {
+            handOffToSessionLock(.displayReleaseFailed)
+            return
+        }
+        if authentication != nil { cancelAuthentication() }
         guard monitor != nil else { return }
         if case .handingOff = state { return }
         state = .failed(reason)
     }
 
     /// Keep the remaining layers in place while locking the session, then release them after confirming the lock.
-    private func handOffToSessionLock(_ reason: String) {
+    private func handOffToSessionLock(_ reason: SessionLockHandoffReason) {
         guard monitor != nil else { return }
         monitor?.cancel()
         cancelAuthentication()
-        state = .handingOff(reason)
+        state = .handingOff(reason.message)
+        unlockLog.notice("Starting macOS lock handoff. reason=\(reason.rawValue, privacy: .public)")
         requestSessionLock()
-        monitor = Task { await waitForSessionLock() }
+        monitor = Task {
+            // Authenticated recovery may already have restored the desktop.
+            _ = await cover.holdForHandoff()
+            guard !Task.isCancelled else { return }
+            await waitForSessionLock()
+        }
     }
 
     private func waitForSessionLock() async {
@@ -325,6 +426,7 @@ final class ProtectionController: ObservableObject {
                 if let layout = LockedScreenLayout.confirmed() {
                     if let coveredSince, coveredSince.layout == layout {
                         if now - coveredSince.time >= lockSettleDuration {
+                            unlockLog.notice("macOS lock screen verified for handoff")
                             stop(handingOff: layout)
                             return
                         }
@@ -336,11 +438,13 @@ final class ProtectionController: ObservableObject {
                 }
             } else if sawLockedSession, currentSessionIsLocked() == false, activeInputs.contains(where: \.isHeld) {
                 // The user returned before lock confirmation. Treat this as a return from the lock screen and start over with Touch ID.
+                unlockLog.notice("macOS unlocked before handoff was confirmed. Resuming protection monitoring")
                 watch()
                 return
             } else {
                 coveredSince = nil
                 if now - lastRequest >= lockRetryDuration {
+                    unlockLog.debug("macOS lock handoff not yet confirmed. Retrying lock request")
                     requestSessionLock()
                     lastRequest = now
                 }
@@ -412,7 +516,7 @@ final class ProtectionController: ObservableObject {
                 // Without the record the UI cannot verify which services or tap mask the lock required.
                 state = .failed(L10n.protectionStateUnknown())
                 watch()
-                handOffToSessionLock(L10n.protectionStateUnknown())
+                handOffToSessionLock(.activeLockRecordMissing)
                 return
             }
             if revision != layerRevision || inputUnknown || gammaEngaged == nil || coverEngaged == nil || gammaHeld == nil || coverHeld == nil {
@@ -709,29 +813,44 @@ final class ProtectionController: ObservableObject {
     }
 
     var canRequestUnlock: Bool {
-        monitor != nil && !stopping && (state == .shielded || isFailed) && currentSessionIsLocked() == false
+        monitor != nil && !stopping && pendingInputRelease == nil && (state == .shielded || isFailed) && currentSessionIsLocked() == false
     }
 
     func requestUnlock() {
         guard canRequestUnlock, authentication == nil else { return }
-        // Play a sound when it is time to touch Touch ID because the prompt is hidden while shielding is active.
-        NSSound(named: "Glass")?.play()
         unlockRequest += 1
         let request = unlockRequest
+        let revision = layerRevision
         let context = LAContext()
         context.localizedFallbackTitle = ""
         authentication = context
-        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: L10n.protectionUnlockReason()) { [weak self] success, error in
-            let code = (error as? LAError)?.code
-            Task { @MainActor in
-                #if TENMAKU_TEST_BUILD
-                let caches = NSHomeDirectory() + "/Library/Caches/jp.pronama.tenmaku.test-"
-                if FileManager.default.fileExists(atPath: caches + "delay-auth") {
-                    FileManager.default.createFile(atPath: caches + "auth-returned", contents: nil)
-                    try? await Task.sleep(nanoseconds: 6_000_000_000)
+        Task { [self] in
+            let input = helperlessInput
+            let lockID = await input?.inputReleaseLockID()
+            guard request == unlockRequest, authentication === context, monitor != nil else { return }
+            guard revision == layerRevision, currentSessionIsLocked() == false else {
+                cancelAuthentication()
+                return
+            }
+            if input != nil, lockID == nil {
+                handOffToSessionLock(.inputStatusUnknown)
+                return
+            }
+            // The authentication dialog is hidden while shielding is active.
+            NSSound(named: "Glass")?.play()
+            unlockLog.notice("Requesting Touch ID for shielding release. request=\(request)")
+            context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: L10n.protectionUnlockReason()) { [weak self] success, error in
+                let code = (error as? LAError)?.code
+                Task { @MainActor in
+                    #if TENMAKU_TEST_BUILD
+                    let caches = NSHomeDirectory() + "/Library/Caches/jp.pronama.tenmaku.test-"
+                    if FileManager.default.fileExists(atPath: caches + "delay-auth") {
+                        FileManager.default.createFile(atPath: caches + "auth-returned", contents: nil)
+                        try? await Task.sleep(nanoseconds: 6_000_000_000)
+                    }
+                    #endif
+                    self?.finishUnlock(request: request, layerRevision: revision, lockID: lockID, success: success, code: code)
                 }
-                #endif
-                self?.finishUnlock(request: request, success: success, code: code)
             }
         }
         Task { [weak self] in
@@ -740,17 +859,27 @@ final class ProtectionController: ObservableObject {
         }
     }
 
-    private func finishUnlock(request: Int, success: Bool, code: LAError.Code?) {
+    private func finishUnlock(request: Int, layerRevision revision: Int, lockID: UUID?, success: Bool, code: LAError.Code?) {
         guard request == unlockRequest, authentication != nil, monitor != nil else { return }
-        guard currentSessionIsLocked() == false else {
+        guard revision == layerRevision, currentSessionIsLocked() == false else {
+            unlockLog.notice("Discarding Touch ID result because the macOS session is locked or unknown. request=\(request)")
             cancelAuthentication()
             state = .interrupted
             return
         }
         authentication = nil
+        let errorCode = code.map { String($0.rawValue) } ?? "none"
+        unlockLog.notice("Touch ID result received. request=\(request) success=\(success) errorCode=\(errorCode, privacy: .public)")
         if success, !testFlag("biometry-lockout") {
             unlockFailure = nil
-            stop()
+            if let lockID, helperlessInput != nil {
+                pendingInputRelease = AuthenticatedInputRelease(request: request, layerRevision: layerRevision,
+                    lockID: lockID, beganAt: ProcessInfo.processInfo.systemUptime)
+                releaseWaitMessage = L10n.unlockRestoringDisplay()
+                state = .restoringDisplay
+            } else {
+                stop()
+            }
         } else if testFlag("biometry-lockout") || code == .biometryLockout || code == .biometryNotAvailable || code == .biometryNotEnrolled {
             // Periodic Touch ID lockouts can occur. Leave the session running while the user is away.
             reportUnlockFailure(L10n.protectionTouchIdUnavailable())
@@ -761,6 +890,7 @@ final class ProtectionController: ObservableObject {
 
     private func expireUnlock(request: Int) {
         guard request == unlockRequest, authentication != nil, monitor != nil else { return }
+        unlockLog.notice("Touch ID request timed out. request=\(request)")
         cancelAuthentication()
         reportUnlockFailure(L10n.protectionAuthenticationTimeout())
     }
@@ -771,9 +901,128 @@ final class ProtectionController: ObservableObject {
     }
 
     private func cancelAuthentication() {
+        if authentication != nil {
+            unlockLog.notice("Canceling pending Touch ID request. request=\(self.unlockRequest)")
+        }
+        if authentication != nil || pendingInputRelease != nil {
+            helperlessInput?.cancelInputRelease(through: unlockRequest)
+        }
         unlockRequest += 1
         authentication?.invalidate()
         authentication = nil
+        pendingInputRelease = nil
+        releaseGuidance.hide()
+        releaseWaitMessage = nil
+    }
+
+    private var helperlessInput: LayerClient? {
+        guard let input = inputs[.eventTap], input.pointerOnly != true,
+              activeInputs.contains(where: { $0 === input }) else { return nil }
+        return input
+    }
+
+    private func releaseIsCurrent(_ authorization: AuthenticatedInputRelease) -> Bool {
+        !Task.isCancelled && monitor != nil && !stopping && pendingInputRelease?.request == authorization.request
+            && authorization.isCurrent(request: unlockRequest, layerRevision: layerRevision,
+                                       sessionIsUnlocked: currentSessionIsLocked() == false)
+    }
+
+    private func interruptInputRelease(_ authorization: AuthenticatedInputRelease) async {
+        guard pendingInputRelease?.request == authorization.request else { return }
+        cancelAuthentication()
+        let request = unlockRequest
+        state = .interrupted
+        // A new Touch ID result is required after interruption. Cover the desktop while retaining the input filter.
+        _ = await cover.restoreCover()
+        guard !Task.isCancelled, request == unlockRequest, monitor != nil else { return }
+        onChange?(state)
+    }
+
+    private func continueInputRelease() async {
+        guard let authorization = pendingInputRelease, let input = helperlessInput else { return }
+        guard releaseIsCurrent(authorization) else {
+            await interruptInputRelease(authorization)
+            return
+        }
+        let inputEngaged = await input.isEngaged()
+        guard releaseIsCurrent(authorization) else {
+            await interruptInputRelease(authorization)
+            return
+        }
+        guard inputEngaged == true else {
+            handOffToSessionLock(inputEngaged == nil ? .inputStatusUnknown : .inputInactive)
+            return
+        }
+        if IsSecureEventInputEnabled() {
+            handOffToSessionLock(.secureEventInputActive)
+            return
+        }
+        let escape = await input.takeEscapeRequest()
+        guard releaseIsCurrent(authorization) else {
+            await interruptInputRelease(authorization)
+            return
+        }
+        if escape {
+            handOffToSessionLock(.escapeHold)
+            return
+        }
+        if !authorization.displaysRestored {
+            let restored = await AuthenticatedDisplayRelease.run(
+                isCurrent: { self.releaseIsCurrent(authorization) },
+                releaseCover: { await self.cover.release() }, coverHasProtection: { await self.cover.hasProtection() },
+                releaseGamma: { await self.gamma.release() }, gammaHasProtection: { await self.gamma.hasProtection() })
+            guard releaseIsCurrent(authorization) else {
+                await interruptInputRelease(authorization)
+                return
+            }
+            guard restored == .restored else {
+                handOffToSessionLock(.displayReleaseFailed)
+                return
+            }
+            pendingInputRelease?.displaysRestored = true
+            releaseWaitMessage = L10n.unlockReleaseWaiting()
+            state = .waitingForInputRelease
+        }
+        let request = InputReleaseRequest(lockID: authorization.lockID, authorization: authorization.request,
+            expiresAt: ProcessInfo.processInfo.systemUptime + InputReleaseRequest.lifetime)
+        let result = await input.releaseInputIfReady(request)
+        guard !Task.isCancelled, pendingInputRelease?.request == authorization.request,
+              authorization.isCurrent(request: unlockRequest, layerRevision: layerRevision,
+                                      sessionIsUnlocked: currentSessionIsLocked() == false) else {
+            if authorization.request == unlockRequest { await interruptInputRelease(authorization) }
+            // Cancellation can arrive after the agent committed. Retain concealment and verify input before continuing.
+            guard monitor != nil, !stopping else { return }
+            if case .handingOff = state { return }
+            let revision = layerRevision
+            let currentRequest = unlockRequest
+            let engaged = await input.isEngaged()
+            guard !Task.isCancelled, monitor != nil, !stopping,
+                  revision == layerRevision, currentRequest == unlockRequest else { return }
+            if case .handingOff = state { return }
+            if engaged != true {
+                handOffToSessionLock(.inputStatusUnknown)
+            }
+            return
+        }
+        switch result {
+        case .failed(let reason):
+            unlockLog.notice("Authenticated input release could not be verified. reason=\(reason, privacy: .public)")
+            handOffToSessionLock(.inputStatusUnknown)
+        case .snapshot(let snapshot):
+            if snapshot.isReady {
+                unlockLog.notice("All held input released for current authentication. request=\(authorization.request)")
+                input.confirmInputRelease()
+                stop()
+            } else if authorization.shouldGuide(now: ProcessInfo.processInfo.systemUptime) {
+                let message = InputReleaseGuidance.message(for: snapshot)
+                if releaseWaitMessage != message {
+                    releaseWaitMessage = message
+                    unlockLog.notice("Authenticated unlock waiting for controls. initialKeys=\(String(describing: snapshot.initialKeys), privacy: .public) observedKeys=\(String(describing: snapshot.observedKeys), privacy: .public) buttons=\(snapshot.buttonCount)")
+                    onChange?(state)
+                }
+                releaseGuidance.show(message: message)
+            }
+        }
     }
 
     func stop(handingOff layout: LockedScreenLayout? = nil) {
@@ -785,6 +1034,7 @@ final class ProtectionController: ObservableObject {
         Task {
             let failure = await releaseProtection(handingOff: layout)
             stopping = false
+            unlockLog.notice("Shielding release finished. handoff=\(layout != nil) success=\(failure == nil)")
             if let reason = failure {
                 state = .failed(reason)
                 watch()
@@ -802,6 +1052,7 @@ final class ProtectionController: ObservableObject {
             for layer in activeInputs + [gamma, cover] where layer.isHeld {
                 if layer === gamma, let failure = await confirmHandoffCover(layout) { return failure }
                 guard canConfirmSessionLock, LockedScreenLayout.confirmed() == layout else {
+                    unlockLog.notice("Stopped handoff release because the macOS lock screen could no longer be verified")
                     return L10n.errorSessionLockUnconfirmed()
                 }
                 if let failure = await layer.release(afterSessionLock: true) { return failure }
@@ -832,9 +1083,13 @@ final class ProtectionController: ObservableObject {
             let covered = await cover.holdForHandoff()
             guard canConfirmSessionLock, LockedScreenLayout.confirmed() == layout else { break }
             if covered == true { return nil }
-            if covered == nil || ContinuousClock.now >= deadline { return L10n.protectionCoverLost() }
+            if covered == nil || ContinuousClock.now >= deadline {
+                unlockLog.notice("Could not verify black window coverage for handoff. coverResponded=\(covered != nil)")
+                return L10n.protectionCoverLost()
+            }
             try? await Task.sleep(for: .milliseconds(50))
         }
+        unlockLog.notice("macOS lock screen could no longer be verified while checking black window coverage")
         return L10n.errorSessionLockUnconfirmed()
     }
 
@@ -848,6 +1103,11 @@ final class ProtectionController: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 if Task.isCancelled { return }
+                // Display protection is intentionally ending after authentication. Monitor only the remaining input protection.
+                if pendingInputRelease != nil {
+                    await continueInputRelease()
+                    continue
+                }
                 let revision = layerRevision
                 let gammaEngaged = await gamma.isEngaged()
                 let coverEngaged = await cover.isEngaged()
@@ -871,7 +1131,7 @@ final class ProtectionController: ObservableObject {
                     }
                 }
                 if inputStates.isEmpty || inputStates.contains(where: { $0 != true }) {
-                    handOffToSessionLock(L10n.protectionInputLost())
+                    handOffToSessionLock(inputStates.contains(nil) ? .inputStatusUnknown : .inputInactive)
                     return
                 }
                 let locked = currentSessionIsLocked() != false && !testFlag("hide-lock")
@@ -880,10 +1140,10 @@ final class ProtectionController: ObservableObject {
                     if state != .interrupted { state = .interrupted }
                 } else if authentication == nil, let sessionInput = inputs[.eventTap],
                           sessionInput.pointerOnly != true, activeInputs.contains(where: { $0 === sessionInput }), IsSecureEventInputEnabled() {
-                    handOffToSessionLock(L10n.errorSecureEventInput())
+                    handOffToSessionLock(.secureEventInputActive)
                     return
                 } else if let reason = degradation(gamma: gammaEngaged == true, cover: coverEngaged == true) {
-                    if state != .failed(reason) { state = .failed(reason) }
+                    if state != .failed(reason) { reportDegraded(reason) }
                 } else if state != .shielded {
                     state = .shielded
                 }
@@ -894,8 +1154,8 @@ final class ProtectionController: ObservableObject {
 
                     let escape = await input.takeEscapeRequest()
                     if Task.isCancelled { return }
-                    if escape, locked || unlockFailure != nil {
-                        handOffToSessionLock(L10n.protectionEscapeHeld())
+                    if escape, locked || unlockFailure != nil || pendingInputRelease != nil {
+                        handOffToSessionLock(.escapeHold)
                         return
                     }
                 }

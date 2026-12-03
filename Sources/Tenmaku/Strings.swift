@@ -102,6 +102,10 @@ enum L10n {
         String(format: bundle.localizedString(forKey: "error.unknown", value: nil, table: nil), locale: locale, arguments: [])
     }
 
+    static func inputBackgroundActivityRequired(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(format: bundle.localizedString(forKey: "input.background_activity_required", value: nil, table: nil), locale: locale, arguments: [])
+    }
+
     static func inputPermissionControl(bundle: Bundle = .main, locale: Locale = .current) -> String {
         String(format: bundle.localizedString(forKey: "input.permission_control", value: nil, table: nil), locale: locale, arguments: [])
     }
@@ -418,8 +422,36 @@ enum L10n {
         String(format: bundle.localizedString(forKey: "unlock.escape_message", value: nil, table: nil), locale: locale, arguments: [arg1])
     }
 
+    static func unlockInputPaused(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(format: bundle.localizedString(forKey: "unlock.input_paused", value: nil, table: nil), locale: locale, arguments: [])
+    }
+
+    static func unlockReleaseButtons(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(format: bundle.localizedString(forKey: "unlock.release_buttons", value: nil, table: nil), locale: locale, arguments: [])
+    }
+
+    static func unlockReleaseKeys(_ arg1: String, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(format: bundle.localizedString(forKey: "unlock.release_keys", value: nil, table: nil), locale: locale, arguments: [arg1])
+    }
+
+    static func unlockReleaseWaiting(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(format: bundle.localizedString(forKey: "unlock.release_waiting", value: nil, table: nil), locale: locale, arguments: [])
+    }
+
+    static func unlockRestoringDisplay(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(format: bundle.localizedString(forKey: "unlock.restoring_display", value: nil, table: nil), locale: locale, arguments: [])
+    }
+
     static func unlockSecureEventInput(bundle: Bundle = .main, locale: Locale = .current) -> String {
         String(format: bundle.localizedString(forKey: "unlock.secure_event_input", value: nil, table: nil), locale: locale, arguments: [])
+    }
+
+    static func unlockGuideHelperlessMessage(_ arg1: String, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(format: bundle.localizedString(forKey: "unlock_guide.helperless_message", value: nil, table: nil), locale: locale, arguments: [arg1])
+    }
+
+    static func unlockGuideHelperlessSelectedKeyMessage(_ arg1: String, _ arg2: String, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(format: bundle.localizedString(forKey: "unlock_guide.helperless_selected_key_message", value: nil, table: nil), locale: locale, arguments: [arg1, arg2])
     }
 
     static func unlockGuideHideNextTime(bundle: Bundle = .main, locale: Locale = .current) -> String {
@@ -440,6 +472,10 @@ enum L10n {
 
     static func walkthroughBack(bundle: Bundle = .main, locale: Locale = .current) -> String {
         String(format: bundle.localizedString(forKey: "walkthrough.back", value: nil, table: nil), locale: locale, arguments: [])
+    }
+
+    static func walkthroughBackgroundActivityApproval(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(format: bundle.localizedString(forKey: "walkthrough.background_activity_approval", value: nil, table: nil), locale: locale, arguments: [])
     }
 
     static func walkthroughDone(bundle: Bundle = .main, locale: Locale = .current) -> String {

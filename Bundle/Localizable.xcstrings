@@ -451,6 +451,24 @@
         }
       }
     },
+    "input.background_activity_required": {
+      "comment": "The session input and display agents require background activity in both input modes.",
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ヘルパーを使わない場合も、遮蔽には Tenmaku のバックグラウンド実行が必要です。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shielding requires Tenmaku to run in the background, even without the helper."
+          }
+        }
+      }
+    },
     "input.permission_control": {
       "comment": "Permissions needed for input control.",
       "extractionState": "manual",
@@ -1420,19 +1438,19 @@
       }
     },
     "settings.unlock_hold_message": {
-      "comment": "Holding the key requests authentication. Successful Touch ID authentication ends shielding.",
+      "comment": "Describes the hold duration in General settings for both helper modes.",
       "extractionState": "manual",
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "遮蔽中、ここで指定した秒数遮蔽解除キーを長押しすると、Touch ID認証に遷移します。"
+            "value": "Touch IDで遮蔽を解除するときに、遮蔽解除キーを長押しする時間です。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "While shielding is active, hold the shielding release key for the number of seconds set here to start Touch ID authentication."
+            "value": "How long to hold the shielding release key when ending shielding with Touch ID."
           }
         }
       }
@@ -1910,6 +1928,42 @@
         }
       }
     },
+    "unlock_guide.helperless_message": {
+      "comment": "Guide for the default release key without the helper. The argument is the duration with its unit. The first sound is only played if the key is still held.",
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esc以外のキーを%@間長押しします。押している間に音が鳴ったらキーを離してください。キーを離した後に音が鳴ったら、Touch IDセンサーに触れてください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hold any key except Esc for %@. If you hear a sound while holding it, release the key. Touch the Touch ID sensor when you hear the sound after releasing the key."
+          }
+        }
+      }
+    },
+    "unlock_guide.helperless_selected_key_message": {
+      "comment": "Guide for a custom release key without the helper. The arguments are the display name of the key and the duration with its unit.",
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@キーを%@間長押しします。押している間に音が鳴ったらキーを離してください。キーを離した後に音が鳴ったら、Touch IDセンサーに触れてください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hold %@ for %@. If you hear a sound while holding it, release the key. Touch the Touch ID sensor when you hear the sound after releasing the key."
+          }
+        }
+      }
+    },
     "unlock_guide.hide_next_time": {
       "comment": "Checkbox to skip the guide the next time shielding starts.",
       "extractionState": "manual",
@@ -2008,6 +2062,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "Back"
+          }
+        }
+      }
+    },
+    "walkthrough.background_activity_approval": {
+      "comment": "Shown when the input agent is waiting for approval in macOS Login Items.",
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログイン項目で Tenmaku.app のバックグラウンド実行をオンにしてください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Login Items, turn on background activity for Tenmaku.app."
           }
         }
       }
@@ -2278,6 +2350,96 @@
           "stringUnit": {
             "state": "translated",
             "value": "Welcome to Tenmaku"
+          }
+        }
+      }
+    },
+    "unlock.release_buttons": {
+      "comment": "Visible instructions to release remaining pointing-device buttons after authentication.",
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マウスとトラックパッドのボタンをすべて離してください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Release all mouse and trackpad buttons."
+          }
+        }
+      }
+    },
+    "unlock.release_keys": {
+      "comment": "Visible instructions during authenticated release wait. Argument is a list of physical key names.",
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "次のキーを一度押してから離してください：%@。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press and release these keys once: %@."
+          }
+        }
+      }
+    },
+    "unlock.release_waiting": {
+      "comment": "Status after Touch ID while input remains blocked for pending releases.",
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "認証済み。キーとボタンの解放を確認しています。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authenticated. Waiting for keys and buttons to be released."
+          }
+        }
+      }
+    },
+    "unlock.restoring_display": {
+      "comment": "Status while restoring the display after authentication, with physical input still blocked.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authenticated. Restoring the display…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "認証済み。画面を戻しています…"
+          }
+        }
+      }
+    },
+    "unlock.input_paused": {
+      "comment": "Notice explaining why physical input is still blocked after authentication and display restoration.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authenticated. Input is temporarily blocked until held keys and buttons are released."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "認証は完了しています。キーやボタンの解放を確認するまで、一時的に入力を止めています。"
           }
         }
       }

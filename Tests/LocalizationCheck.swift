@@ -9,6 +9,12 @@ struct LocalizationCheck {
         let english = CommandLine.arguments[1] != "ja"
         check(L10n.settingsGeneral(), english ? "General" : "一般")
         check(L10n.walkthroughHelperTitle(), english ? "Install Helper (Optional)" : "ヘルパーのインストール（任意）")
+        check(L10n.inputBackgroundActivityRequired(),
+              english ? "Shielding requires Tenmaku to run in the background, even without the helper."
+                  : "ヘルパーを使わない場合も、遮蔽には Tenmaku のバックグラウンド実行が必要です。")
+        check(L10n.walkthroughBackgroundActivityApproval(),
+              english ? "In Login Items, turn on background activity for Tenmaku.app."
+                  : "ログイン項目で Tenmaku.app のバックグラウンド実行をオンにしてください。")
         check(L10n.settingsUnlockHold(), english ? "Hold Duration for the Shielding Release Key" : "遮蔽解除キーのホールド時間")
         check(L10n.settingsUnlockHoldSeconds(1), english ? "1 second" : "1秒")
         check(L10n.settingsUnlockHoldSeconds(5), english ? "5 seconds" : "5秒")
@@ -21,10 +27,22 @@ struct LocalizationCheck {
         let selectedKeyMessage = L10n.unlockGuideSelectedKeyMessage("Tab", L10n.settingsUnlockHoldSeconds(7))
         precondition(selectedKeyMessage.contains("Tab"))
         precondition(selectedKeyMessage.contains(english ? "7 seconds" : "7秒間"))
+        let helperlessMessage = L10n.unlockGuideHelperlessMessage(L10n.settingsUnlockHoldSeconds(1))
+        precondition(helperlessMessage.contains(english ? "1 second." : "1秒間"))
+        precondition(helperlessMessage.contains(english ? "release the key" : "キーを離してください"))
+        let helperlessSelectedKeyMessage = L10n.unlockGuideHelperlessSelectedKeyMessage("Tab", L10n.settingsUnlockHoldSeconds(7))
+        precondition(helperlessSelectedKeyMessage.contains("Tab"))
+        precondition(helperlessSelectedKeyMessage.contains(english ? "7 seconds" : "7秒間"))
+        precondition(helperlessSelectedKeyMessage.contains(english ? "after releasing the key" : "キーを離した後"))
         check(L10n.menuFailed("DETAIL"), english ? "Failed: DETAIL" : "失敗: DETAIL")
         check(L10n.protectionStart(), english ? "Start Shielding" : "遮蔽を開始")
         check(L10n.protectionUnlock(), english ? "End Shielding…" : "遮蔽を解除…")
         check(L10n.menuShielded(), english ? "Shielding On" : "遮蔽中")
+        check(L10n.unlockReleaseWaiting(), english ? "Authenticated. Waiting for keys and buttons to be released." : "認証済み。キーとボタンの解放を確認しています。")
+        check(L10n.unlockRestoringDisplay(), english ? "Authenticated. Restoring the display…" : "認証済み。画面を戻しています…")
+        check(L10n.unlockInputPaused(), english ? "Authenticated. Input is temporarily blocked until held keys and buttons are released." : "認証は完了しています。キーやボタンの解放を確認するまで、一時的に入力を止めています。")
+        check(L10n.unlockReleaseKeys("A"), english ? "Press and release these keys once: A." : "次のキーを一度押してから離してください：A。")
+        check(L10n.unlockReleaseButtons(), english ? "Release all mouse and trackpad buttons." : "マウスとトラックパッドのボタンをすべて離してください。")
         precondition(L10n.walkthroughLockMessage().contains(english ? "macOS lock screen" : "macOSの画面をロック"))
         precondition(L10n.walkthroughLockMessage().contains(english ? "maintain shielding" : "遮蔽を続けられなくなった"))
         check(localizedLayerError(LayerFailure.gammaFailed.error()),

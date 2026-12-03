@@ -84,6 +84,13 @@ struct GeneralSettingsView: View {
             .formStyle(.grouped)
             .fixedSize(horizontal: false, vertical: true)
 
+            if let message = protection.releaseWaitMessage {
+                Text(message)
+                    .font(.footnote)
+                    .padding(.horizontal, 30)
+                    .padding(.bottom, 8)
+            }
+
             HStack {
                 Button(L10n.protectionStart(), action: protection.start)
                 Button(L10n.protectionUnlock(), action: protection.requestUnlock)

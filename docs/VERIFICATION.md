@@ -2,6 +2,49 @@
 
 This record supports the [verification summary](VERIFICATION_SUMMARY.md) with methods, measurements, and limits for each property tested. See the summary for the test environment. The one-off test programs were written independently using only public APIs and are separate from the product code.
 
+## Silent authenticated unlock checks on 2026-12-04
+
+The helperless unlock restores the display after current Touch ID succeeds, retains the physical input filter until controls are released, and automatically shows a noninteractive text notice when waiting persists. The notice uses no speech.
+
+- `swift test --disable-sandbox` passed 86 tests (63 XCTest cases, 22 app tests, and one keyboard-interface test). The new display-release tests exercise cover-before-gamma ordering, failed and unknown replies, cancellation at each asynchronous boundary, and a suspended cover reply delivered after authorization is canceled. Existing filter and release-gate tests remain green.
+- `scripts/check-localization.sh` passed all 134 entries and the language/resource checks. `scripts/check-status-menu.sh` passed start, failure reversal and retry animation checks using simulated protection; it did not shield displays or block input.
+- Independent read-only review found no Critical or Important issue in the new flow. The review included request cancellation, retained input blocking, session interruption, UI restart adoption and emergency cover restoration for handoff.
+- The default `build/Tenmaku.app` was rebuilt for arm64 and x86_64 and signed with the existing Developer ID. Its five executable UUID sets matched the release build products; expected signing team, hardened runtime, localized guidance and strict deep signature validation passed. The previously running idle UI was normally quit before replacement. The updated app was subsequently launched for the approved trial below.
+
+The software checks passed again after behavior-preserving cleanup and localization-test tightening. Their final logs are `/tmp/tenmaku-precommit-tests.log`, `/tmp/tenmaku-precommit-localization.log`, and `/tmp/tenmaku-precommit-menu.log`. The signed build log is `/tmp/tenmaku-silent-unlock-build.log`; the build and physical trial preceded that cleanup. Unit tests cover the extracted display-release logic, not complete controller/process interleavings.
+
+### Muted physical recovery trial
+
+With the user's confirmation, Codex started one shielding cycle in the signed default 0.2.0 build, without the privileged helper. Before starting, System Settings showed the speaker output muted and the separate alert volume at zero. The configured unlock gesture was left Shift held for five seconds. A new TextEdit document contained only `TENMAKU TEST` followed by a newline; Codex focused that document during shielding. The user operated the physical keyboard and Touch ID. Times below are JST on 2026-12-04.
+
+| Time | Observation |
+| --- | --- |
+| 00:34:55.698 | The input filter inherited key 0 (A) as down from HID state. No other key or mouse button was tracked. |
+| 00:35:12.486–12.939 | The physical left Shift release was blocked and removed from tracking; the app then requested Touch ID. A remained in the inherited set. |
+| 00:35:14.023–14.224 | Touch ID succeeded. Cover release completed at .138, then gamma release at .224, while the input filter still retained A. |
+| 00:35:16.247 | The authenticated wait reported `initialKeys=[0]`, with no newly pressed keys or mouse buttons. |
+| 00:35:20.931–20.988 | Physical A down and up arrived with source PID 0. Both were blocked; the up removed A from tracking. |
+| 00:35:21.071–21.110 | The input agent confirmed no held controls, disabled filtering, and the app completed release with `handoff=false success=true`. |
+
+The user confirmed that the display returned and that the remaining-key notice disappeared after following it. The TextEdit document still contained only its original marker, with no A inserted. As a positive check after release, the user pressed physical B once; TextEdit then showed the letter after the marker (initially lowercase in the accessibility snapshot, uppercase in the saved document). The app's Unlock action was disabled and its active-lock record was absent. Speaker mute and alert volume were restored to their initial values (unmuted, output 50%, alert 100%). The event log is `/tmp/tenmaku-muted-trial-20261204.log`; the final test document is `/tmp/tenmaku-muted-trial-20261204.rtf`.
+
+This one trial verifies recovery from the inherited A state without relying on audible guidance, and that the recovery A press did not enter the focused document. It does not establish the root cause of the stale HID state or show that the HID state itself was repaired. No external-camera recording was made, so brief display exposure was not assessed. Panel visibility across other Spaces/fullscreen, multiple held controls, process failures and session interruptions during the new flow remain untested on hardware.
+
+## A-key state before shielding on 2026-12-03
+
+In Codex chat `01a22c58-6d98-7843-9d97-3d8f91f0ca2a`, the user followed spoken instructions while the repository's `TenmakuInput --diagnose-a-key` mode observed virtual key 0 through a listen-only session tap and sampled its HID and combined-session states every 50 ms. The diagnostic did not start shielding or post input. Times below are JST. The user confirmed that the first operation used the Mac's physical keyboard with Chrome Remote Desktop disconnected, then connected from another device, entered A remotely, and disconnected before the last physical operation.
+
+| Time | Observation |
+| --- | --- |
+| 21:40:35 | Initial HID and combined-session state both reported key 0 down. |
+| 21:41:50 | The physical A press and release arrived with source PID 0 and source state 1. Both sampled states remained down after release. |
+| 21:42:53 | A separate, newly started one-second observer also reported both states down. |
+| 21:44:44 | The remote A press and release arrived with PID 26844 and source state 0. A process-name lookup identified `ChromeRemoteDesktopHost.app/Contents/MacOS/remoting_me2me_host`. The combined-session state changed to up; HID remained down. |
+| 21:47:04 | After disconnection, the physical press and release arrived with PID 0 and source state 1. The combined-session state changed to down and then up. HID remained down throughout. |
+| 21:47:24 | A repeated physical press and release produced the same result: combined-session down then up, with HID still down. |
+
+The logged samples reported Secure Event Input off and the observation tap enabled. No HID transition to up was recorded. The observations establish disagreement between delivered release events and the HID state used to seed Tenmaku's held-key tracking. They do not establish when the HID state became stuck, whether a particular app caused it, or whether another device contributed to that state. The observed remote operation included a release; this trial does not demonstrate that Chrome Remote Desktop omitted one. The diagnostic was stopped after the comparison. Local raw logs were saved as `/tmp/tenmaku-a-key-guided-dec03.log` and connection acknowledgements as `/tmp/tenmaku-a-key-guided-dec03-actions.log`.
+
 ## Observing physical displays
 
 A visual check alone cannot rule out a brief exposure. We recorded the physical displays with the iPhone's built-in slow-motion mode and first checked that it could capture brief flashes.

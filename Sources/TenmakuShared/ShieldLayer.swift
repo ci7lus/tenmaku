@@ -86,6 +86,12 @@ public func exitWhenIdle(_ isIdle: @escaping @Sendable () -> Bool) {
 }
 
 @objc public protocol InputControl: ShieldLayer {
+    /// Capture the input lock identity before starting authentication.
+    @objc optional func inputReleaseState(reply: @escaping @Sendable (Data?, NSError?) -> Void)
+    /// A waiting snapshot leaves input blocked. An empty snapshot confirms an atomic normal release.
+    /// Only the helperless session agent implements this; callers must handle an older agent's absence.
+    @objc optional func releaseIfReady(request: Data, reply: @escaping @Sendable (Data?, NSError?) -> Void)
+    @objc optional func cancelInputRelease(through authorization: Int)
     /// Read this service's privacy grants without installing a tap or opening a device.
     func hasInputPermissions(reply: @escaping @Sendable (Bool) -> Void)
     // Only the system daemon can report whether its keyboard interfaces are free across sessions.
@@ -103,6 +109,11 @@ public func exitWhenIdle(_ isIdle: @escaping @Sendable () -> Bool) {
     func restoreCover(reply: @escaping @Sendable (NSError?) -> Void)
     /// Keep the black windows visible until release is requested and report whether they cover all current displays.
     func holdForHandoff(reply: @escaping @Sendable (Bool) -> Void)
+}
+
+public protocol LayerConnectionObserver: AnyObject, Sendable {
+    func connectionOpened(_ id: ObjectIdentifier)
+    func connectionClosed(_ id: ObjectIdentifier)
 }
 
 public final class LayerListener: NSObject, NSXPCListenerDelegate {
@@ -147,6 +158,12 @@ public final class LayerListener: NSObject, NSXPCListenerDelegate {
     public func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         connection.exportedInterface = interface
         connection.exportedObject = exportedObject
+        if let observer = exportedObject as? LayerConnectionObserver {
+            let id = ObjectIdentifier(connection)
+            observer.connectionOpened(id)
+            connection.interruptionHandler = { [weak observer] in observer?.connectionClosed(id) }
+            connection.invalidationHandler = { [weak observer] in observer?.connectionClosed(id) }
+        }
         connection.resume()
         return true
     }

@@ -7,8 +7,9 @@
 set -euo pipefail
 
 ROOT=${0:A:h:h}
-VERSION=${VERSION:-0.2.0}
-BUILD_NUMBER=${BUILD_NUMBER:-1}
+APP_INFO_PLIST="$ROOT/Bundle/Tenmaku-Info.plist"
+VERSION=${VERSION:-$(plutil -extract CFBundleShortVersionString raw -expect string -o - "$APP_INFO_PLIST")}
+BUILD_NUMBER=${BUILD_NUMBER:-$(plutil -extract CFBundleVersion raw -expect string -o - "$APP_INFO_PLIST")}
 
 ARCHIVE=
 SWIFT_FLAGS=()
@@ -61,7 +62,7 @@ mkdir -p "$APP/Contents/MacOS" \
          "$COVER_APP/Contents/MacOS" \
          "$INPUT_APP/Contents/MacOS"
 
-cp Bundle/Tenmaku-Info.plist "$APP/Contents/Info.plist"
+cp "$APP_INFO_PLIST" "$APP/Contents/Info.plist"
 cp Bundle/TenmakuHelper-Info.plist "$HELPER_APP/Contents/Info.plist"
 cp Bundle/TenmakuGamma-Info.plist "$GAMMA_APP/Contents/Info.plist"
 cp Bundle/TenmakuCover-Info.plist "$COVER_APP/Contents/Info.plist"

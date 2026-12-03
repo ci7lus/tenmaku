@@ -2,6 +2,7 @@
 
 We tested on physical hardware whether the requirements in the [specification](SPEC.md) could be met using only public APIs. The methods and measurements are in the [verification record](VERIFICATION.md).
 
+On 2026-12-04, 86 software tests, localization checks, menu drawing checks and the signed default build passed for silent helperless unlock. In one muted physical trial with A inherited as down, Touch ID restored the display before input filtering ended. The user followed the visible key notice, the recovery A press stayed out of a focused TextEdit document, and a subsequent physical B press reached it. Release completed without a macOS lock handoff. The stale HID cause, brief display exposure, other Spaces/fullscreen and failure interleavings remain unverified. [Silent unlock checks and limits](VERIFICATION.md#silent-authenticated-unlock-checks-on-2026-12-04)
 
 A signed 0.2.0 test build blocked the built-in trackpad and external mouse clicks during shielding and delivered a Codex Computer Use button activation. After Touch ID unlock, trackpad movement, clicks and scrolling resumed immediately. Claude and Secure Event Input were not tested on this path. [Trial details](VERIFICATION.md#session-tap-click-trial-for-020)
 
