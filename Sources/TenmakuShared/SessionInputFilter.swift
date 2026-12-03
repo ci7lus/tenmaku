@@ -1,6 +1,7 @@
 import Carbon
 import CoreGraphics
 import Foundation
+import IOKit.hidsystem
 
 /// Classify events and track held controls. The caller owns tap installation and event delivery.
 /// Pass monotonic uptime. Block PIDs of zero or less because they are indistinguishable from physical input.
@@ -18,7 +19,8 @@ public struct SessionInputFilter {
 
     private let holdDurations: InputHoldDurations
     private let unlockKey: UnlockKey
-    private var pressedKeys: Set<CGKeyCode> = []
+    public private(set) var pressedKeys: Set<CGKeyCode> = []
+    private var initialKeys: Set<CGKeyCode> = []
     private var pressedButtons: Set<Int64> = []
     private var holds: [CGKeyCode: Hold] = [:]
     private var releasedUnlockKeys: Set<CGKeyCode> = []
@@ -29,6 +31,10 @@ public struct SessionInputFilter {
     public var hasPressedControls: Bool { !pressedKeys.isEmpty || !pressedButtons.isEmpty }
     public var pressedKeyCount: Int { pressedKeys.count }
     public var pressedButtonCount: Int { pressedButtons.count }
+    public var releaseSnapshot: InputReleaseSnapshot {
+        InputReleaseSnapshot(initialKeys: initialKeys.sorted(),
+            observedKeys: pressedKeys.subtracting(initialKeys).sorted(), buttonCount: pressedButtons.count)
+    }
 
     public init(holdDurations: InputHoldDurations = .standard, unlockKey: UnlockKey = .any) {
         self.holdDurations = holdDurations
@@ -37,6 +43,7 @@ public struct SessionInputFilter {
 
     public mutating func engage(pressedKeys: Set<CGKeyCode> = [], pressedButtons: Set<Int64> = []) {
         // Keep tracking controls that are still held when protection is restarted.
+        initialKeys.formUnion(pressedKeys.subtracting([57]).subtracting(self.pressedKeys))
         self.pressedKeys.formUnion(pressedKeys.subtracting([57]))
         self.pressedButtons.formUnion(pressedButtons)
         holds.removeAll()
@@ -52,8 +59,16 @@ public struct SessionInputFilter {
         escapeRequested = false
         if afterSessionLock {
             pressedKeys = []
+            initialKeys = []
             pressedButtons = []
         }
+    }
+
+    /// Check and release synchronously on the event-delivery queue. Waiting leaves all protection active.
+    public mutating func releaseIfReady() -> Bool {
+        guard isEngaged, !hasPressedControls else { return false }
+        release()
+        return true
     }
 
     /// Return true to pass the event through, or false for the caller to drop it.
@@ -79,22 +94,31 @@ public struct SessionInputFilter {
             let code = CGKeyCode(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
             guard code != 57 else { return false }
             let wasNew = pressedKeys.insert(code).inserted
+            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { initialKeys.remove(code) }
             if isEngaged, wasNew, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
                 beginHold(for: code, now: now)
             }
         case .keyUp:
             let code = CGKeyCode(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
             pressedKeys.remove(code)
+            initialKeys.remove(code)
             endHold(for: code)
         case .flagsChanged:
             let code = CGKeyCode(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
             // Caps Lock reports a toggle without creating a held state.
             guard [54, 55, 56, 58, 59, 60, 61, 62, 63].contains(code) else { return false }
-            if pressedKeys.remove(code) != nil {
+            switch Self.modifierIsDown(code, flags: event.flags) {
+            case false:
+                initialKeys.remove(code)
+                pressedKeys.remove(code)
                 endHold(for: code)
-            } else {
+            case true:
+                initialKeys.remove(code)
+                let wasNew = pressedKeys.insert(code).inserted
+                if isEngaged, wasNew { beginHold(for: code, now: now) }
+            case nil:
+                // Aggregate flags without side information cannot prove this key was released.
                 pressedKeys.insert(code)
-                if isEngaged { beginHold(for: code, now: now) }
             }
         case .leftMouseDown:
             pressedButtons.insert(0)
@@ -112,6 +136,27 @@ public struct SessionInputFilter {
             break
         }
         return false
+    }
+
+    private static func modifierIsDown(_ code: CGKeyCode, flags: CGEventFlags) -> Bool? {
+        let mask: CGEventFlags
+        let side: Int32
+        let opposite: Int32
+        switch code {
+        case 56: (mask, side, opposite) = (.maskShift, NX_DEVICELSHIFTKEYMASK, NX_DEVICERSHIFTKEYMASK)
+        case 60: (mask, side, opposite) = (.maskShift, NX_DEVICERSHIFTKEYMASK, NX_DEVICELSHIFTKEYMASK)
+        case 59: (mask, side, opposite) = (.maskControl, NX_DEVICELCTLKEYMASK, NX_DEVICERCTLKEYMASK)
+        case 62: (mask, side, opposite) = (.maskControl, NX_DEVICERCTLKEYMASK, NX_DEVICELCTLKEYMASK)
+        case 58: (mask, side, opposite) = (.maskAlternate, NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK)
+        case 61: (mask, side, opposite) = (.maskAlternate, NX_DEVICERALTKEYMASK, NX_DEVICELALTKEYMASK)
+        case 55: (mask, side, opposite) = (.maskCommand, NX_DEVICELCMDKEYMASK, NX_DEVICERCMDKEYMASK)
+        case 54: (mask, side, opposite) = (.maskCommand, NX_DEVICERCMDKEYMASK, NX_DEVICELCMDKEYMASK)
+        case 63: return flags.contains(.maskSecondaryFn)
+        default: return nil
+        }
+        if flags.rawValue & UInt64(side) != 0 { return true }
+        if !flags.contains(mask) || flags.rawValue & UInt64(opposite) != 0 { return false }
+        return nil
     }
 
     public mutating func takeUnlockHoldUpdate(now: TimeInterval) -> UnlockHoldUpdate? {

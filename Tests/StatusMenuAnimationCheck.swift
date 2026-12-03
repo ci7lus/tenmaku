@@ -2,13 +2,14 @@ import AppKit
 
 // Simulate the start notification and delay without changing displays or input.
 enum ProtectionState: Equatable {
-    case idle, starting, shielded, interrupted, handingOff(String), failed(String)
+    case idle, starting, shielded, restoringDisplay, waitingForInputRelease, interrupted, handingOff(String), failed(String)
 }
 @MainActor
 final class ProtectionController {
     var onChange: ((ProtectionState) -> Void)?
     var onBeforeEngage: (() async -> Void)?
     var unlockFailure: String?
+    var releaseWaitMessage: String?
     var engaged = false
     var canQuit: Bool { !engaged }
     var canRequestUnlock: Bool { engaged }

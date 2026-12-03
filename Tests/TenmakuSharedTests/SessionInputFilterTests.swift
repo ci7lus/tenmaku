@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import IOKit.hidsystem
 import XCTest
 @testable import TenmakuShared
 
@@ -12,8 +13,9 @@ private func expect(_ condition: Bool, _ message: String) throws {
 }
 
 // Create CGEvents without installing an event tap or posting events.
-private func event(pid: Int64 = 0, key: CGKeyCode? = nil, button: Int64? = nil, repeating: Bool = false) -> CGEvent {
+private func event(pid: Int64 = 0, key: CGKeyCode? = nil, button: Int64? = nil, repeating: Bool = false, flags: CGEventFlags = []) -> CGEvent {
     let event = CGEvent(source: nil)!
+    event.flags = flags
     if let key {
         event.type = .keyDown
         event.setIntegerValueField(.keyboardEventKeycode, value: Int64(key))
@@ -28,13 +30,100 @@ private func event(pid: Int64 = 0, key: CGKeyCode? = nil, button: Int64? = nil, 
 }
 
 final class SessionInputFilterTests: XCTestCase {
+    func testInheritedModifierDownDoesNotCountAsRelease() {
+        let modifiers: [(CGKeyCode, CGEventFlags, Int32)] = [
+            (56, .maskShift, NX_DEVICELSHIFTKEYMASK), (60, .maskShift, NX_DEVICERSHIFTKEYMASK),
+            (59, .maskControl, NX_DEVICELCTLKEYMASK), (62, .maskControl, NX_DEVICERCTLKEYMASK),
+            (58, .maskAlternate, NX_DEVICELALTKEYMASK), (61, .maskAlternate, NX_DEVICERALTKEYMASK),
+            (55, .maskCommand, NX_DEVICELCMDKEYMASK), (54, .maskCommand, NX_DEVICERCMDKEYMASK),
+            (63, .maskSecondaryFn, 0),
+        ]
+        for (code, mask, side) in modifiers {
+            var filter = SessionInputFilter()
+            filter.engage(pressedKeys: [code])
+            let down = mask.union(CGEventFlags(rawValue: UInt64(side)))
+            _ = filter.handle(type: .flagsChanged, event: event(key: code, flags: down), now: 1)
+            XCTAssertFalse(filter.releaseIfReady(), "Modifier \(code) is physically down")
+            XCTAssertEqual(filter.releaseSnapshot.observedKeys, [code])
+            _ = filter.handle(type: .flagsChanged, event: event(key: code), now: 2)
+            XCTAssertTrue(filter.releaseIfReady())
+        }
+    }
+
+    func testAmbiguousModifierFlagsKeepBlockingUntilAConfirmedRelease() {
+        var filter = SessionInputFilter()
+        filter.engage(pressedKeys: [56])
+        for now in [1.0, 2.0] {
+            _ = filter.handle(type: .flagsChanged, event: event(key: 56, flags: .maskShift), now: now)
+            XCTAssertFalse(filter.releaseIfReady())
+        }
+        // Left Shift can be released while Right Shift remains held.
+        let right = CGEventFlags.maskShift.union(CGEventFlags(rawValue: UInt64(NX_DEVICERSHIFTKEYMASK)))
+        _ = filter.handle(type: .flagsChanged, event: event(key: 60, flags: right), now: 3)
+        _ = filter.handle(type: .flagsChanged, event: event(key: 56, flags: right), now: 4)
+        XCTAssertEqual(filter.releaseSnapshot.keys, [60])
+        XCTAssertFalse(filter.releaseIfReady())
+        _ = filter.handle(type: .flagsChanged, event: event(key: 60), now: 5)
+        XCTAssertTrue(filter.releaseIfReady())
+    }
+
+    func testInheritedKeyWaitsWithoutEndingProtectionAndOnlyPhysicalReleaseClearsIt() {
+        var filter = SessionInputFilter()
+        filter.engage(pressedKeys: [0, 57])
+        XCTAssertEqual(filter.releaseSnapshot.initialKeys, [0])
+        XCTAssertEqual(filter.releaseSnapshot.observedKeys, [])
+        XCTAssertFalse(filter.releaseIfReady())
+        XCTAssertTrue(filter.isEngaged)
+        XCTAssertFalse(filter.isDraining)
+        XCTAssertTrue(filter.handle(type: .keyUp, event: event(pid: 123, key: 0), now: 100))
+        XCTAssertFalse(filter.releaseIfReady())
+        XCTAssertEqual(filter.releaseSnapshot.initialKeys, [0])
+        XCTAssertFalse(filter.handle(type: .keyDown, event: event(key: 0, repeating: true), now: 101))
+        XCTAssertEqual(filter.releaseSnapshot.initialKeys, [0])
+        XCTAssertFalse(filter.handle(type: .keyDown, event: event(key: 0), now: 102))
+        XCTAssertEqual(filter.releaseSnapshot.initialKeys, [])
+        XCTAssertEqual(filter.releaseSnapshot.observedKeys, [0])
+        XCTAssertFalse(filter.handle(type: .keyUp, event: event(key: 0), now: 103))
+        XCTAssertTrue(filter.releaseIfReady())
+        XCTAssertFalse(filter.isEngaged || filter.isDraining)
+    }
+
+    func testReleaseChecksNewInputAtomicallyAndKeepsOtherControlsBlocked() {
+        var filter = SessionInputFilter()
+        filter.engage()
+        XCTAssertTrue(filter.releaseSnapshot.isReady)
+        _ = filter.handle(type: .flagsChanged, event: event(key: 56, flags: .maskShift), now: 1)
+        _ = filter.handle(type: .leftMouseDown, event: event(button: 0), now: 2)
+        XCTAssertFalse(filter.releaseIfReady())
+        XCTAssertTrue(filter.isEngaged)
+        XCTAssertFalse(filter.handle(type: .mouseMoved, event: event(), now: 3))
+        XCTAssertEqual(filter.releaseSnapshot.observedKeys, [56])
+        XCTAssertEqual(filter.releaseSnapshot.buttonCount, 1)
+        _ = filter.handle(type: .flagsChanged, event: event(key: 56), now: 4)
+        XCTAssertFalse(filter.releaseIfReady())
+        _ = filter.handle(type: .leftMouseUp, event: event(button: 0), now: 5)
+        XCTAssertTrue(filter.releaseIfReady())
+    }
+
+    func testReengagementPreservesOriginAndConfirmedHandoffClearsIt() {
+        var filter = SessionInputFilter()
+        filter.engage(pressedKeys: [0])
+        _ = filter.handle(type: .keyDown, event: event(key: 1), now: 1)
+        filter.engage(pressedKeys: [0, 1, 2])
+        XCTAssertEqual(filter.releaseSnapshot.initialKeys, [0, 2])
+        XCTAssertEqual(filter.releaseSnapshot.observedKeys, [1])
+        filter.release(afterSessionLock: true)
+        XCTAssertTrue(filter.releaseSnapshot.isReady)
+        XCTAssertFalse(filter.releaseIfReady(), "An inactive filter must not authorize another release")
+    }
+
     func testOnlySelectedPhysicalKeyRequestsTouchIDAndEscapeStillWorks() throws {
         let durations = try XCTUnwrap(InputHoldDurations(unlockSeconds: 2, escapeSeconds: 3))
         var filter = SessionInputFilter(holdDurations: durations, unlockKey: .space)
         filter.engage()
 
         XCTAssertFalse(filter.handle(type: .keyDown, event: event(key: 0), now: 1))
-        XCTAssertFalse(filter.handle(type: .flagsChanged, event: event(key: 55), now: 1))
+        XCTAssertFalse(filter.handle(type: .flagsChanged, event: event(key: 55, flags: .maskCommand), now: 1))
         XCTAssertTrue(filter.handle(type: .keyDown, event: event(pid: 123, key: 49), now: 1))
         XCTAssertNil(filter.takeUnlockHoldUpdate(now: 4))
 
@@ -169,7 +258,8 @@ final class SessionInputFilterTests: XCTestCase {
     func testModifierHold() throws {
         var filter = SessionInputFilter(holdDurations: InputHoldDurations(unlockSeconds: 2, escapeSeconds: 10)!)
         filter.engage()
-        _ = filter.handle(type: .flagsChanged, event: event(key: 55), now: 1)
+        let leftCommand = CGEventFlags.maskCommand.union(CGEventFlags(rawValue: UInt64(NX_DEVICELCMDKEYMASK)))
+        _ = filter.handle(type: .flagsChanged, event: event(key: 55, flags: leftCommand), now: 1)
         XCTAssertEqual(filter.takeUnlockHoldUpdate(now: 3), .awaitingRelease, "The filter missed a Command hold")
         try expect(filter.takeUnlockHoldUpdate(now: 4) == nil, "A single Command hold made multiple requests")
         XCTAssertFalse(filter.handle(type: .flagsChanged, event: event(key: 55), now: 4.1))
@@ -295,7 +385,7 @@ final class SessionInputFilterTests: XCTestCase {
     func testModifierRelease() throws {
         var filter = SessionInputFilter(holdDurations: InputHoldDurations(unlockSeconds: 2, escapeSeconds: 10)!)
         filter.engage()
-        _ = filter.handle(type: .flagsChanged, event: event(key: 56), now: 1)
+        _ = filter.handle(type: .flagsChanged, event: event(key: 56, flags: .maskShift), now: 1)
         try expect(filter.hasPressedControls, "The filter missed the Shift press")
         _ = filter.handle(type: .flagsChanged, event: event(key: 56), now: 2)
         try expect(!filter.hasPressedControls, "The filter missed the Shift release")

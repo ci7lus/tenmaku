@@ -2353,6 +2353,96 @@
           }
         }
       }
+    },
+    "unlock.release_buttons": {
+      "comment": "Visible instructions to release remaining pointing-device buttons after authentication.",
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マウスとトラックパッドのボタンをすべて離してください。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Release all mouse and trackpad buttons."
+          }
+        }
+      }
+    },
+    "unlock.release_keys": {
+      "comment": "Visible instructions during authenticated release wait. Argument is a list of physical key names.",
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "次のキーを一度押してから離してください：%@。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press and release these keys once: %@."
+          }
+        }
+      }
+    },
+    "unlock.release_waiting": {
+      "comment": "Status after Touch ID while input remains blocked for pending releases.",
+      "extractionState": "manual",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "認証済み。キーとボタンの解放を確認しています。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authenticated. Waiting for keys and buttons to be released."
+          }
+        }
+      }
+    },
+    "unlock.restoring_display": {
+      "comment": "Status while restoring the display after authentication, with physical input still blocked.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authenticated. Restoring the display…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "認証済み。画面を戻しています…"
+          }
+        }
+      }
+    },
+    "unlock.input_paused": {
+      "comment": "Notice explaining why physical input is still blocked after authentication and display restoration.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authenticated. Input is temporarily blocked until held keys and buttons are released."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "認証は完了しています。キーやボタンの解放を確認するまで、一時的に入力を止めています。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

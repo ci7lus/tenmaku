@@ -38,6 +38,11 @@ struct LocalizationCheck {
         check(L10n.protectionStart(), english ? "Start Shielding" : "遮蔽を開始")
         check(L10n.protectionUnlock(), english ? "End Shielding…" : "遮蔽を解除…")
         check(L10n.menuShielded(), english ? "Shielding On" : "遮蔽中")
+        check(L10n.unlockReleaseWaiting(), english ? "Authenticated. Waiting for keys and buttons to be released." : "認証済み。キーとボタンの解放を確認しています。")
+        check(L10n.unlockRestoringDisplay(), english ? "Authenticated. Restoring the display…" : "認証済み。画面を戻しています…")
+        check(L10n.unlockInputPaused(), english ? "Authenticated. Input is temporarily blocked until held keys and buttons are released." : "認証は完了しています。キーやボタンの解放を確認するまで、一時的に入力を止めています。")
+        check(L10n.unlockReleaseKeys("A"), english ? "Press and release these keys once: A." : "次のキーを一度押してから離してください：A。")
+        check(L10n.unlockReleaseButtons(), english ? "Release all mouse and trackpad buttons." : "マウスとトラックパッドのボタンをすべて離してください。")
         precondition(L10n.walkthroughLockMessage().contains(english ? "macOS lock screen" : "macOSの画面をロック"))
         precondition(L10n.walkthroughLockMessage().contains(english ? "maintain shielding" : "遮蔽を続けられなくなった"))
         check(localizedLayerError(LayerFailure.gammaFailed.error()),
