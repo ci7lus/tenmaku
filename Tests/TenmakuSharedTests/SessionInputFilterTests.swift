@@ -346,6 +346,30 @@ final class SessionInputFilterTests: XCTestCase {
         try expect(filter.takeUnlockHoldUpdate(now: 5.2) == nil, "A hold shorter than 5 seconds left a request")
     }
 
+    func testEscapeReleasedDuringDisplayRestorePreventsInputCommit() {
+        var filter = SessionInputFilter()
+        filter.engage()
+        _ = filter.handle(type: .keyDown, event: event(key: 53), now: 0)
+        XCTAssertFalse(filter.takeEscapeRequest(now: 9.9))
+        _ = filter.handle(type: .keyUp, event: event(key: 53), now: 10.1)
+        XCTAssertTrue(filter.releaseSnapshot.isReady)
+        XCTAssertEqual(filter.attemptRelease(now: 10.2), .escape)
+        XCTAssertTrue(filter.isEngaged)
+        XCTAssertTrue(filter.takeEscapeRequest(now: 10.3))
+        filter.release(afterSessionLock: true)
+        filter.engage()
+        XCTAssertEqual(filter.attemptRelease(now: 11), .released)
+    }
+
+    func testEscapeQualifyingAtInputCommitTakesPriorityOverWaiting() {
+        var filter = SessionInputFilter()
+        filter.engage()
+        _ = filter.handle(type: .keyDown, event: event(key: 53), now: 0)
+        XCTAssertEqual(filter.attemptRelease(now: 9.9), .waiting)
+        XCTAssertEqual(filter.attemptRelease(now: 10), .escape)
+        XCTAssertTrue(filter.isEngaged)
+    }
+
     // Keep the Esc request until the next poll when Esc is released after the threshold.
     func testReleasedEscapeRequest() throws {
         var filter = SessionInputFilter()

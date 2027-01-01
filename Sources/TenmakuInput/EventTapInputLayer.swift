@@ -208,19 +208,23 @@ final class EventTapInputLayer: NSObject, InputControl, LayerConnectionObserver,
             guard let snapshot = try? JSONEncoder().encode(filter.releaseSnapshot) else {
                 return reply(nil, LayerFailure.inputReleaseUnconfirmed.error())
             }
-            let committed = gate.withAuthorization(request, lockID: lockID,
+            let outcome = gate.withAuthorization(request, lockID: lockID,
                 sessionIsUnlocked: currentSessionIsLocked() == false && consoleSessionIsLocked(uid: getuid()) == false,
                 now: ProcessInfo.processInfo.systemUptime) {
-                if filter.releaseIfReady() {
+                let result = filter.attemptRelease(now: ProcessInfo.processInfo.systemUptime)
+                if result == .released {
                     logInputState("Input release confirmed after authenticated wait")
                     stop()
                     finishReleases(nil)
                 }
-                return true
+                return result
             }
-            guard committed == true else {
+            guard let outcome else {
                 unlockLog.notice("Rejected stale authenticated input release. authorization=\(request.authorization)")
                 return reply(nil, LayerFailure.inputReleaseUnconfirmed.error())
+            }
+            if outcome == .escape {
+                return reply(nil, LayerFailure.inputReleaseInterruptedByEscape.error())
             }
             reply(snapshot, nil)
         }
@@ -253,7 +257,11 @@ final class EventTapInputLayer: NSObject, InputControl, LayerConnectionObserver,
     }
 
     func takeEscapeRequest(reply: @escaping @Sendable (Bool) -> Void) {
-        DispatchQueue.main.async { [self] in reply(filter.takeEscapeRequest(now: ProcessInfo.processInfo.systemUptime)) }
+        DispatchQueue.main.async { [self] in
+            let requested = filter.takeEscapeRequest(now: ProcessInfo.processInfo.systemUptime)
+            if requested { unlockLog.notice("Physical Esc hold detected by session input") }
+            reply(requested)
+        }
     }
 
     func hasProtection(reply: @escaping @Sendable (Bool) -> Void) {

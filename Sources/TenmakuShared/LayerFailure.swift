@@ -21,6 +21,7 @@ public enum LayerFailure: Int, CaseIterable, Sendable {
     case inputSessionMismatch = 17
     case invalidUnlockKey = 18
     case inputKeyboardInterface = 19
+    case inputReleaseInterruptedByEscape = 20
 
     public static let domain = "jp.pronama.tenmaku.layer"
     public static let statusKey = "status"

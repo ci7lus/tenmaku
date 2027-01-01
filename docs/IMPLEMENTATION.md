@@ -88,6 +88,8 @@ For modifier events, determine direction from `CGEvent.flags` and the public SDK
 
 ## Handoff to the session lock
 
+The terminal command `Tenmaku --handoff` checks the console user's lock flag and sends a request to the running menu bar app through a user-specific CFMessagePort in the login session. The app verifies both lock flags and full lock-screen coverage before accepting. Any process with access to the port can request this check. The reply reports acceptance only. Skip step 1 and any lock shortcuts on retry for this path. If the session lock becomes unconfirmed during the wait, resume protection monitoring. See [cover recovery](COVER_RECOVERY.md) for the incident and tests.
+
 Hand off when the helper stops. If Touch ID is unavailable, such as during `biometryLockout`, handoff requires the user to hold Esc for its configured duration (10 seconds by default) after a failed unlock while the app is still locked, or during an interruption caused by a macOS session lock. See [Fallback to macOS Session Lock](SPEC.md#fallback-to-macos-session-lock).
 
 1. Keep the remaining protections in place and send Control-Command-Q.

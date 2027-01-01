@@ -4,6 +4,9 @@ import AppKit
 @MainActor
 enum TenmakuApp {
     static func main() {
+        if CommandLine.arguments.dropFirst().contains(HandoffCommand.argument) {
+            HandoffCommand.run()
+        }
         LocalizationResources.require()
         let app = NSApplication.shared
         let delegate = AppDelegate()
@@ -16,11 +19,16 @@ enum TenmakuApp {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusMenu: StatusMenu?
     private let protection = ProtectionController()
+    private var handoffPort: CFMessagePort?
     private lazy var settings = SettingsWindowController(protection: protection)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusMenu = StatusMenu(protection: protection, openSettings: { [settings] in settings.show() })
         protection.restoreIfEngaged()
+        handoffPort = HandoffCommand.listen { [weak protection] in
+            protection?.requestLockedSessionHandoff() == true
+        }
+        if handoffPort == nil { NSLog("Tenmaku: Unable to listen for --handoff requests.") }
         settings.show(onlyIfNeeded: true)
     }
 

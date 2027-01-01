@@ -47,6 +47,13 @@ public let gammaHealthMachService = LayerService.gamma.rawValue + ".health"
     func sample(reply: @escaping @Sendable (Bool, Double) -> Void)
 }
 
+public extension NSXPCConnection {
+    // XPC invokes its unannotated error block on a private queue. Never inherit the caller's actor.
+    func gammaHealthProxy(onError: @escaping @Sendable (Error) -> Void) -> GammaHealth? {
+        remoteObjectProxyWithErrorHandler(onError) as? GammaHealth
+    }
+}
+
 // Keep the displays recoverable in test builds that do not yet implement normal unlock.
 public let testAutoReleaseSeconds = 300.0
 
