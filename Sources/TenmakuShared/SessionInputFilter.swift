@@ -64,9 +64,19 @@ public struct SessionInputFilter {
         }
     }
 
-    /// Check and release synchronously on the event-delivery queue. Waiting leaves all protection active.
-    public mutating func releaseIfReady() -> Bool {
-        guard isEngaged, !hasPressedControls else { return false }
+    public enum ReleaseOutcome {
+        case escape, waiting, released
+    }
+
+    /// Check Esc and release in one operation. Keep an Esc request until handoff or the next poll.
+    public mutating func attemptRelease(now: TimeInterval) -> ReleaseOutcome {
+        settleDueHolds(now: now)
+        if escapeRequested { return .escape }
+        return releaseIfReady() ? .released : .waiting
+    }
+
+    mutating func releaseIfReady() -> Bool {
+        guard isEngaged, !hasPressedControls, !escapeRequested else { return false }
         release()
         return true
     }

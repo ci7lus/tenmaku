@@ -11,8 +11,9 @@ After the active lock record was backed up and moved aside, UI startup entered t
 ## Recovery behavior
 
 - The UI and cover agent create the gamma proxy through `gammaHealthProxy(onError:)`. Its error block is `@Sendable`. The cover agent checks the generation on the main actor before handling a disconnect.
-- The UI checks whether a cover that reports it is not ready still owns protection. It calls `restoreCover` only when the agent confirms it has stopped. A live cover keeps its six-second gamma verification interval. Failed restoration attempts back off from 250 ms to five seconds. A canceled monitor or changed revision cannot initiate a retry from a stale reply.
-- A separate task polls Esc during shielding, including while the UI waits for display services. During authenticated release the input-release task checks Esc before releasing input. The session agent logs a detected hold. Secure Event Input can still suppress physical keyboard events.
+- The UI checks whether a cover that reports it is not ready still owns protection. It calls `restoreCover` only when the agent confirms it has stopped. A live cover keeps its six-second gamma verification interval. Each retry delay starts when the failed restoration returns and doubles from 250 ms up to five seconds. A canceled monitor or changed revision cannot initiate a retry from a stale reply.
+- One Esc monitor stays with the lock through display restoration. It pauses during handoff or shutdown and retains a pending reply if monitoring resumes for the same lock. Ending the lock discards pending replies. Secure Event Input can still suppress physical keyboard events.
+- Once the displays return, the authenticated release task waits for any outstanding Esc poll and checks Esc again. The input agent checks for a qualifying hold in the same operation that removes the filter. Even if Esc has already been released, a pending request keeps the filter active and takes priority over normal release.
 
 ## Request handoff when Esc is unavailable
 

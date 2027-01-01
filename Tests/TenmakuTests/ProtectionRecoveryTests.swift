@@ -6,21 +6,21 @@ import Testing
 struct ProtectionRecoveryTests {
     @Test func missingMonitorRestartsAndLiveCoverIsLeftAlone() async {
         var recovery = CoverRecovery()
-        var attempts = 0
+        var attempts: [Bool?] = []
         for held in [nil, false, true, true] as [Bool?] {
-            await recovery.check(now: 1, isCurrent: { true }, hasProtection: { held }, restore: {
-                attempts += 1
+            await recovery.check(isCurrent: { true }, hasProtection: { held }, restore: {
+                attempts.append(held)
                 return true
             })
         }
-        #expect(attempts == 1)
+        #expect(attempts == [false])
     }
 
     @Test func recoveryBacksOffAndResetsAfterSuccess() async {
         var recovery = CoverRecovery()
         var attempts: [TimeInterval] = []
         for now in [0, 0.2, 0.25, 0.5, 0.75, 1.0] {
-            await recovery.check(now: now, isCurrent: { true }, hasProtection: { false }, restore: {
+            await recovery.check(now: { now }, isCurrent: { true }, hasProtection: { false }, restore: {
                 attempts.append(now)
                 return now >= 0.75
             })
@@ -28,10 +28,28 @@ struct ProtectionRecoveryTests {
         #expect(attempts == [0, 0.25, 0.75, 1.0])
     }
 
+    @Test func retryDelayStartsAfterSlowProbeAndRestorationFinish() async {
+        var recovery = CoverRecovery()
+        var time: TimeInterval = 0
+        var probes: [TimeInterval] = []
+        for start in [0.0, 6.0, 6.24, 6.25, 12.5, 12.75] {
+            time = start
+            await recovery.check(now: { time }, isCurrent: { true }, hasProtection: {
+                probes.append(time)
+                time += 3
+                return false
+            }, restore: {
+                time += 3
+                return false
+            })
+        }
+        #expect(probes == [0, 6.25, 12.75])
+    }
+
     @Test func intentionalReleaseDuringProbePreventsRestoration() async {
         var recovery = CoverRecovery()
         var current = true
-        await recovery.check(now: 0, isCurrent: { current }, hasProtection: {
+        await recovery.check(isCurrent: { current }, hasProtection: {
             current = false
             return false
         }, restore: {
@@ -49,7 +67,7 @@ struct ProtectionRecoveryTests {
             continuation.finish()
         })
         defer { monitor.cancel() }
-        await recovery.check(now: 0, isCurrent: { !escapeReceived }, hasProtection: {
+        await recovery.check(isCurrent: { !escapeReceived }, hasProtection: {
             for await _ in signal {}
             return false
         }, restore: {
@@ -59,7 +77,32 @@ struct ProtectionRecoveryTests {
         #expect(escapeReceived)
     }
 
-    @Test func cancelledWatcherIgnoresLateEscapeReply() async {
+    @Test(.timeLimit(.minutes(1))) func consumedEscapeSurvivesAPauseInTheSameLock() async {
+        var paused = false
+        var polls = 0
+        var deliveries = 0
+        let (delivered, signal) = AsyncStream<Void>.makeStream()
+        let monitor = EscapeMonitor.start(isPaused: { paused }, poll: {
+            polls += 1
+            if polls > 1 {
+                signal.finish()
+                return false
+            }
+            paused = true
+            Task { @MainActor in paused = false }
+            return true
+        }, onRequest: {
+            #expect(!paused)
+            deliveries += 1
+            signal.finish()
+        })
+        defer { monitor.cancel() }
+        for await _ in delivered {}
+        #expect(polls == 1)
+        #expect(deliveries == 1)
+    }
+
+    @Test func endedLockIgnoresLateEscapeReply() async {
         let (started, signal) = AsyncStream<Void>.makeStream()
         let (reply, finish) = AsyncStream<Void>.makeStream()
         let monitor = EscapeMonitor.start(poll: {

@@ -30,6 +30,8 @@ func localizedLayerError(_ error: NSError, bundle: Bundle = .main, locale: Local
         return L10n.errorInputControlMonitorFailed(bundle: bundle, locale: locale)
     case .inputReleaseUnconfirmed:
         return L10n.errorInputReleaseUnconfirmed(bundle: bundle, locale: locale)
+    case .inputReleaseInterruptedByEscape:
+        return L10n.protectionEscapeHeld(bundle: bundle, locale: locale)
     case .invalidUnlockHold:
         return L10n.errorInvalidUnlockHold(bundle: bundle, locale: locale)
     case .invalidUnlockKey:

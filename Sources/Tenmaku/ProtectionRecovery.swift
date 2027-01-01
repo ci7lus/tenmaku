@@ -6,9 +6,9 @@ struct CoverRecovery {
     private var retryAfter: TimeInterval = 0
     private var delay: TimeInterval = 0.25
 
-    mutating func check(now: TimeInterval, isCurrent: () -> Bool,
+    mutating func check(now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, isCurrent: () -> Bool,
                         hasProtection: () async -> Bool?, restore: () async -> Bool) async {
-        guard now >= retryAfter, isCurrent() else { return }
+        guard now() >= retryAfter, isCurrent() else { return }
         let held = await hasProtection()
         guard isCurrent() else { return }
         if held == true {
@@ -22,22 +22,27 @@ struct CoverRecovery {
         if restored {
             self = CoverRecovery()
         } else {
-            retryAfter = now + delay
+            retryAfter = now() + delay
             delay = min(delay * 2, 5)
         }
     }
 }
 
-/// A stalled display service must not prevent collection of a physical Esc hold.
+/// Keep one consumer per lock. A handoff or release attempt may fail and resume monitoring.
 @MainActor
 enum EscapeMonitor {
-    static func start(poll: @escaping @MainActor () async -> Bool,
+    static func start(isPaused: @escaping @MainActor () -> Bool = { false },
+                      poll: @escaping @MainActor () async -> Bool,
                       onRequest: @escaping @MainActor () -> Void) -> Task<Void, Never> {
         Task {
+            var pending = false
             while !Task.isCancelled {
-                let requested = await poll()
+                if !pending && !isPaused() { pending = await poll() }
                 guard !Task.isCancelled else { return }
-                if requested { onRequest() }
+                if pending && !isPaused() {
+                    pending = false
+                    onRequest()
+                }
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }

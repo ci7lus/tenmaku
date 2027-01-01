@@ -103,6 +103,7 @@ private final class Once: @unchecked Sendable {
 
 enum InputReleaseResult: Sendable {
     case snapshot(InputReleaseSnapshot)
+    case escape
     case failed(String)
 }
 
@@ -254,6 +255,9 @@ final class LayerClient {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + replyTimeoutSeconds) { finish(.failed(L10n.connectionTimeout())) }
             release(data) { data, error in
+                if let error, error.domain == LayerFailure.domain, error.code == LayerFailure.inputReleaseInterruptedByEscape.rawValue {
+                    return finish(.escape)
+                }
                 if let error { return finish(.failed(localizedLayerError(error))) }
                 guard let data, let snapshot = try? JSONDecoder().decode(InputReleaseSnapshot.self, from: data),
                       snapshot.buttonCount >= 0 else {
@@ -359,10 +363,9 @@ final class ProtectionController: ObservableObject {
         InputProtectionMode.eventTap: LayerClient(service: .sessionInput),
     ]
     private var activeInputs: [LayerClient] = []
-    @Published private var monitor: Task<Void, Never>? {
-        didSet { escapeMonitor?.cancel() }
-    }
+    @Published private var monitor: Task<Void, Never>?
     private var escapeMonitor: Task<Void, Never>?
+    private var escapePollInFlight = false
     @Published private var restoring = false
     @Published private var stopping = false
     @Published private var showingUnlockGuide = false
@@ -546,6 +549,9 @@ final class ProtectionController: ObservableObject {
     }
 
     private func clearLockRecord() {
+        escapeMonitor?.cancel()
+        escapeMonitor = nil
+        escapePollInFlight = false
         try? FileManager.default.removeItem(at: lockRecordURL)
     }
 
@@ -963,15 +969,6 @@ final class ProtectionController: ObservableObject {
             handOffToSessionLock(.secureEventInputActive)
             return
         }
-        let escape = await input.takeEscapeRequest()
-        guard releaseIsCurrent(authorization) else {
-            await interruptInputRelease(authorization)
-            return
-        }
-        if escape {
-            handOffToSessionLock(.escapeHold)
-            return
-        }
         if !authorization.displaysRestored {
             let restored = await AuthenticatedDisplayRelease.run(
                 isCurrent: { self.releaseIsCurrent(authorization) },
@@ -988,6 +985,17 @@ final class ProtectionController: ObservableObject {
             pendingInputRelease?.displaysRestored = true
             releaseWaitMessage = L10n.unlockReleaseWaiting()
             state = .waitingForInputRelease
+        }
+        // The display-phase poll owns any one-shot reply until it returns.
+        guard !escapePollInFlight else { return }
+        let escape = await input.takeEscapeRequest()
+        guard releaseIsCurrent(authorization) else {
+            await interruptInputRelease(authorization)
+            return
+        }
+        if escape {
+            handOffToSessionLock(.escapeHold)
+            return
         }
         let request = InputReleaseRequest(lockID: authorization.lockID, authorization: authorization.request,
             expiresAt: ProcessInfo.processInfo.systemUptime + InputReleaseRequest.lifetime)
@@ -1011,6 +1019,8 @@ final class ProtectionController: ObservableObject {
             return
         }
         switch result {
+        case .escape:
+            handOffToSessionLock(.escapeHold)
         case .failed(let reason):
             unlockLog.notice("Authenticated input release could not be verified. reason=\(reason, privacy: .public)")
             handOffToSessionLock(.inputStatusUnknown)
@@ -1157,7 +1167,7 @@ final class ProtectionController: ObservableObject {
                 if coverEngaged == false {
                     let started = ProcessInfo.processInfo.systemUptime
                     let recoveryRevision = layerRevision
-                    await recovery.check(now: started, isCurrent: {
+                    await recovery.check(isCurrent: {
                         !Task.isCancelled && self.layerRevision == recoveryRevision && self.pendingInputRelease == nil
                     }, hasProtection: { await self.cover.hasProtection() }, restore: {
                         let failure = await self.cover.restoreCover()
@@ -1175,9 +1185,19 @@ final class ProtectionController: ObservableObject {
                 }
             }
         }
-        escapeMonitor = EscapeMonitor.start(poll: { [weak self] in
-            // During authenticated release, continueInputRelease checks Esc before committing.
-            guard let self, pendingInputRelease == nil else { return false }
+        if escapeMonitor == nil { startEscapeMonitor() }
+        onChange?(state)
+    }
+
+    private func startEscapeMonitor() {
+        escapeMonitor = EscapeMonitor.start(isPaused: { [weak self] in
+            guard let self, !stopping else { return true }
+            if case .handingOff = state { return true }
+            return false
+        }, poll: { [weak self] in
+            guard let self, pendingInputRelease?.displaysRestored != true else { return false }
+            escapePollInFlight = true
+            defer { if !Task.isCancelled { escapePollInFlight = false } }
             for input in activeInputs {
                 if Task.isCancelled { return false }
                 if await input.takeEscapeRequest() { return true }
@@ -1192,7 +1212,6 @@ final class ProtectionController: ObservableObject {
             }
             handOffToSessionLock(.escapeHold)
         })
-        onChange?(state)
     }
 
     private func degradation(gamma: Bool, cover: Bool) -> String? {
