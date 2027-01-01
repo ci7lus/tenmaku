@@ -102,6 +102,29 @@ final class EmergencyCoverTests: XCTestCase {
         XCTAssertNil(stability.blackSince)
     }
 
+    @MainActor
+    func testRejectedGammaSampleReportsErrorOffMainQueue() throws {
+        let listener = NSXPCListener.anonymous()
+        let responder = RejectGammaConnection()
+        listener.delegate = responder
+        listener.resume()
+        let connection = NSXPCConnection(listenerEndpoint: listener.endpoint)
+        connection.remoteObjectInterface = NSXPCInterface(with: GammaHealth.self)
+        connection.resume()
+        defer {
+            connection.invalidate()
+            listener.invalidate()
+        }
+        let failed = expectation(description: "XPC delivers the gamma error without an actor assertion")
+        let proxy = try XCTUnwrap(connection.gammaHealthProxy { _ in
+            XCTAssertFalse(Thread.isMainThread)
+            failed.fulfill()
+        })
+        proxy.sample { _, _ in XCTFail("The listener rejected the connection") }
+        wait(for: [failed], timeout: 5)
+        withExtendedLifetime(responder) {}
+    }
+
     func testGammaHealthSampleCrossesXPC() throws {
         let responder = GammaHealthResponder()
         let listener = NSXPCListener.anonymous()
@@ -115,10 +138,10 @@ final class EmergencyCoverTests: XCTestCase {
             listener.invalidate()
         }
         let received = expectation(description: "Receive gamma status and timing over XPC")
-        let proxy = try XCTUnwrap(connection.remoteObjectProxyWithErrorHandler { error in
+        let proxy = try XCTUnwrap(connection.gammaHealthProxy { error in
             XCTFail("XPC: \(error)")
             received.fulfill()
-        } as? GammaHealth)
+        })
         proxy.sample { active, blackSince in
             XCTAssertTrue(active)
             XCTAssertEqual(blackSince, 123.5)
@@ -126,6 +149,12 @@ final class EmergencyCoverTests: XCTestCase {
         }
         wait(for: [received], timeout: 5)
         withExtendedLifetime(responder) {}
+    }
+}
+
+private final class RejectGammaConnection: NSObject, NSXPCListenerDelegate {
+    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
+        false
     }
 }
 

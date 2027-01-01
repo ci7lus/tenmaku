@@ -56,6 +56,7 @@ private enum SessionLockHandoffReason: String {
     case activeLockRecordMissing
     case secureEventInputActive
     case escapeHold
+    case terminal
     case displayReleaseFailed
 
     var message: String {
@@ -66,6 +67,8 @@ private enum SessionLockHandoffReason: String {
             L10n.protectionStateUnknown()
         case .secureEventInputActive:
             L10n.errorSecureEventInput()
+        case .terminal:
+            "Tenmaku --handoff"
         case .escapeHold:
             L10n.protectionEscapeHeld()
         }
@@ -75,8 +78,6 @@ private enum SessionLockHandoffReason: String {
 private let replyTimeoutSeconds = 3.0
 private let serviceLog = Logger(subsystem: "jp.pronama.tenmaku", category: "registration")
 private let unlockLog = Logger(subsystem: "jp.pronama.tenmaku", category: "unlock")
-// The keys change before the lock screen is drawn.
-private let lockSettleDuration = Duration.milliseconds(1500)
 private let lockRetryDuration = Duration.seconds(5)
 
 private func testFlag(_ name: String) -> Bool {
@@ -233,7 +234,7 @@ final class LayerClient {
 
     func cancelInputRelease(through authorization: Int) {
         guard let connection,
-              let input = connection.remoteObjectProxyWithErrorHandler({ _ in }) as? InputControl else { return }
+              let input = connection.remoteObjectProxyWithErrorHandler({ @Sendable _ in }) as? InputControl else { return }
         input.cancelInputRelease?(through: authorization)
     }
 
@@ -316,7 +317,7 @@ final class LayerClient {
 
     func hasProtection() async -> Bool? {
         let remaining = await query { $0.hasProtection(reply: $1) }
-        if remaining == false { held = false }
+        if remaining == false, !Task.isCancelled { held = false }
         return remaining
     }
 
@@ -358,7 +359,10 @@ final class ProtectionController: ObservableObject {
         InputProtectionMode.eventTap: LayerClient(service: .sessionInput),
     ]
     private var activeInputs: [LayerClient] = []
-    @Published private var monitor: Task<Void, Never>?
+    @Published private var monitor: Task<Void, Never>? {
+        didSet { escapeMonitor?.cancel() }
+    }
+    private var escapeMonitor: Task<Void, Never>?
     @Published private var restoring = false
     @Published private var stopping = false
     @Published private var showingUnlockGuide = false
@@ -397,57 +401,59 @@ final class ProtectionController: ObservableObject {
         state = .failed(reason)
     }
 
+    func requestLockedSessionHandoff() -> Bool {
+        guard monitor != nil, !stopping, !restoring else { return false }
+        if case .handingOff = state { return false }
+        guard canConfirmSessionLock, LockedScreenLayout.confirmed() != nil else { return false }
+        handOffToSessionLock(.terminal)
+        return true
+    }
+
     /// Keep the remaining layers in place while locking the session, then release them after confirming the lock.
     private func handOffToSessionLock(_ reason: SessionLockHandoffReason) {
         guard monitor != nil else { return }
+        if case .handingOff = state { return }
         monitor?.cancel()
         cancelAuthentication()
         state = .handingOff(reason.message)
         unlockLog.notice("Starting macOS lock handoff. reason=\(reason.rawValue, privacy: .public)")
-        requestSessionLock()
+        if reason != .terminal { requestSessionLock() }
         monitor = Task {
             // Authenticated recovery may already have restored the desktop.
             _ = await cover.holdForHandoff()
             guard !Task.isCancelled else { return }
-            await waitForSessionLock()
+            await waitForSessionLock(alreadyLocked: reason == .terminal)
         }
     }
 
-    private func waitForSessionLock() async {
-        var sawLockedSession = false
-        var coveredSince: (layout: LockedScreenLayout, time: ContinuousClock.Instant)?
+    private func waitForSessionLock(alreadyLocked: Bool) async {
+        var verification = HandoffVerification<LockedScreenLayout>(alreadyLocked: alreadyLocked)
         var lastRequest = ContinuousClock.now
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 50_000_000)
             if Task.isCancelled { return }
+            let locked = canConfirmSessionLock
+            let layout = locked ? LockedScreenLayout.confirmed() : nil
             let now = ContinuousClock.now
-            if canConfirmSessionLock {
-                sawLockedSession = true
-                if let layout = LockedScreenLayout.confirmed() {
-                    if let coveredSince, coveredSince.layout == layout {
-                        if now - coveredSince.time >= lockSettleDuration {
-                            unlockLog.notice("macOS lock screen verified for handoff")
-                            stop(handingOff: layout)
-                            return
-                        }
-                    } else {
-                        coveredSince = (layout, now)
-                    }
-                } else {
-                    coveredSince = nil
-                }
-            } else if sawLockedSession, currentSessionIsLocked() == false, activeInputs.contains(where: \.isHeld) {
-                // The user returned before lock confirmation. Treat this as a return from the lock screen and start over with Touch ID.
-                unlockLog.notice("macOS unlocked before handoff was confirmed. Resuming protection monitoring")
+            switch verification.observe(locked: locked, layout: layout, now: now,
+                returnedWithInput: !locked && currentSessionIsLocked() == false && activeInputs.contains(where: \.isHeld)) {
+            case .release(let verified):
+                unlockLog.notice("macOS lock screen verified for handoff")
+                stop(handingOff: verified)
+                return
+            case .resume:
+                unlockLog.notice("macOS lock verification interrupted. Resuming protection monitoring")
+                state = .interrupted
                 watch()
                 return
-            } else {
-                coveredSince = nil
+            case .requestLock:
                 if now - lastRequest >= lockRetryDuration {
                     unlockLog.debug("macOS lock handoff not yet confirmed. Retrying lock request")
                     requestSessionLock()
                     lastRequest = now
                 }
+            case .wait:
+                continue
             }
         }
     }
@@ -591,7 +597,7 @@ final class ProtectionController: ObservableObject {
             let finish: @Sendable (Bool) -> Void = { available in
                 if once.claim() { continuation.resume(returning: available) }
             }
-            guard let health = connection.remoteObjectProxyWithErrorHandler({ _ in finish(false) }) as? GammaHealth else {
+            guard let health = connection.gammaHealthProxy(onError: { _ in finish(false) }) else {
                 finish(false)
                 return
             }
@@ -1100,6 +1106,7 @@ final class ProtectionController: ObservableObject {
 
     private func watch() {
         monitor = Task {
+            var recovery = CoverRecovery()
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 if Task.isCancelled { return }
@@ -1114,14 +1121,14 @@ final class ProtectionController: ObservableObject {
                 var inputStates: [Bool?] = []
                 for input in activeInputs { inputStates.append(await input.isEngaged()) }
                 if Task.isCancelled { return }
-                if revision != layerRevision { continue }
+                if revision != layerRevision || pendingInputRelease != nil { continue }
                 if gammaEngaged == false && coverEngaged == false && inputStates.allSatisfy({ $0 == false }) {
                     let gammaHeld = await gamma.hasProtection()
                     let coverHeld = await cover.hasProtection()
                     var inputHeld: [Bool?] = []
                     for input in activeInputs { inputHeld.append(await input.hasProtection()) }
                     if Task.isCancelled { return }
-                    if revision != layerRevision { continue }
+                    if revision != layerRevision || pendingInputRelease != nil { continue }
                     if gammaHeld == false && coverHeld == false && inputHeld.allSatisfy({ $0 == false }) {
                         monitor = nil
                         cancelAuthentication()
@@ -1147,20 +1154,44 @@ final class ProtectionController: ObservableObject {
                 } else if state != .shielded {
                     state = .shielded
                 }
+                if coverEngaged == false {
+                    let started = ProcessInfo.processInfo.systemUptime
+                    let recoveryRevision = layerRevision
+                    await recovery.check(now: started, isCurrent: {
+                        !Task.isCancelled && self.layerRevision == recoveryRevision && self.pendingInputRelease == nil
+                    }, hasProtection: { await self.cover.hasProtection() }, restore: {
+                        let failure = await self.cover.restoreCover()
+                        let elapsed = ProcessInfo.processInfo.systemUptime - started
+                        unlockLog.notice("Cover monitoring recovery. revision=\(recoveryRevision) elapsed=\(elapsed) success=\(failure == nil)")
+                        return failure == nil
+                    })
+                    if Task.isCancelled { return }
+                    if recoveryRevision != layerRevision || pendingInputRelease != nil { continue }
+                }
                 for input in activeInputs {
                     let unlock = await input.takeUnlockRequest()
                     if Task.isCancelled { return }
                     if unlock, !locked { requestUnlock() }
-
-                    let escape = await input.takeEscapeRequest()
-                    if Task.isCancelled { return }
-                    if escape, locked || unlockFailure != nil || pendingInputRelease != nil {
-                        handOffToSessionLock(.escapeHold)
-                        return
-                    }
                 }
             }
         }
+        escapeMonitor = EscapeMonitor.start(poll: { [weak self] in
+            // During authenticated release, continueInputRelease checks Esc before committing.
+            guard let self, pendingInputRelease == nil else { return false }
+            for input in activeInputs {
+                if Task.isCancelled { return false }
+                if await input.takeEscapeRequest() { return true }
+            }
+            return false
+        }, onRequest: { [weak self] in
+            guard let self else { return }
+            let interrupted = currentSessionIsLocked() != false && !testFlag("hide-lock")
+            guard interrupted || unlockFailure != nil || pendingInputRelease != nil else {
+                unlockLog.notice("Esc hold ignored without session interruption or unlock failure")
+                return
+            }
+            handOffToSessionLock(.escapeHold)
+        })
         onChange?(state)
     }
 

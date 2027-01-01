@@ -169,6 +169,8 @@ To cover a single process crash, one candidate shows two opaque concealment wind
 
 ### Fallback to macOS Session Lock
 
+The user can also request handoff from a terminal while macOS is already locked. The running app accepts `--handoff` only during active protection with a verified macOS lock screen. It checks the lock and display coverage independently of the caller. Never post the lock shortcut for this request. If lock confirmation is lost, retain the remaining protections. The user still has to authenticate with macOS.
+
 Hand off from the app lock to the macOS session lock if the helper stops or if the user holds Esc for its configured duration (10 seconds by default) when Touch ID cannot unlock the app or the app lock is interrupted. Keep the remaining protections until the target session lock is verified, then end the app lock. Keep the remaining protections if handoff fails or verification is unavailable. If concealment or input blocking has already failed, a later session lock cannot prevent exposure or input during the gap, so start judging A16 from the moment the failure occurs.
 
 - macOS documents Control-Command-Q as the screen lock shortcut. Sending its key events through the public `CGEventPost` API is a test candidate. The API contract does not guarantee that macOS handles synthetic input as a lock action or that the lock takes effect. Include the target session, event posting permissions, and active input filter in hardware tests. The reference and SDK review did not find a public API that lets an ordinary app lock the target session directly.
@@ -182,6 +184,8 @@ Once the app verifies the session lock, it may remove concealment so the lock sc
 3. At least 1.5 seconds have passed since both keys reported the lock.
 
 The lock screen stays dark until the app removes concealment. Variation in fade-in time, external display behavior, and how to handle an indefinite wait remain unverified. Verification criteria for the configuration without the helper remain undecided. If the app cannot verify the lock screen, the lock screen stays hidden. Test a user-initiated macOS session lock and return separately in A15.
+
+For A16, also request handoff from the terminal while unlocked, during an interrupted lock with Secure Event Input active, and while returning from that lock. Verify rejection while unlocked, no new lock shortcut, and the same coverage and reauthentication requirements as the Esc path.
 
 ## References and Independent Implementation
 

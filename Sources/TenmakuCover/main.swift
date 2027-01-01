@@ -173,10 +173,10 @@ final class CoverLayer: NSObject, CoverControl, @unchecked Sendable {
         peer.setCodeSigningRequirement(LayerService.gamma.signingRequirement)
         connectionGeneration += 1
         let generation = connectionGeneration
-        peer.interruptionHandler = { [weak self] in
+        peer.interruptionHandler = { @Sendable [weak self] in
             Task { @MainActor in self?.connectionLost(generation: generation, reason: "gamma XPC connection interrupted") }
         }
-        peer.invalidationHandler = { [weak self] in
+        peer.invalidationHandler = { @Sendable [weak self] in
             Task { @MainActor in self?.connectionLost(generation: generation, reason: "gamma XPC connection invalidated") }
         }
         connection = peer
@@ -223,9 +223,9 @@ final class CoverLayer: NSObject, CoverControl, @unchecked Sendable {
         sampleNumber += 1
         let number = sampleNumber
         pendingSample = (number, now)
-        guard let health = peer.remoteObjectProxyWithErrorHandler({ [weak self] _ in
+        guard let health = peer.gammaHealthProxy(onError: { [weak self] _ in
             Task { @MainActor in self?.connectionLost(generation: generation, reason: "gamma XPC request failed") }
-        }) as? GammaHealth else {
+        }) else {
             connectionLost(generation: generation, reason: "gamma XPC proxy unavailable")
             return
         }

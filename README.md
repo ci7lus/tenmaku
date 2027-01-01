@@ -28,6 +28,16 @@ The hardware trials used prototypes with the privileged helper and covered a sub
 | Input devices | Built-in keyboard and trackpad, and a mouse connected via a USB receiver |
 | Clients | Codex Desktop (Computer Use) and Claude Code (native Computer Use) |
 
+## Recover when Esc is unavailable
+
+If macOS is already locked and Secure Event Input prevents Tenmaku from detecting Esc, run this command from a terminal with access to the same login session. Keep the menu bar app running.
+
+```sh
+/Applications/Tenmaku.app/Contents/MacOS/Tenmaku --handoff
+```
+
+Success means the app accepted the request. Wait for the macOS login screen before signing in. The command cannot initiate a macOS lock or authenticate an unlock. See [recovery details](docs/COVER_RECOVERY.md).
+
 ## Build
 
 ```sh

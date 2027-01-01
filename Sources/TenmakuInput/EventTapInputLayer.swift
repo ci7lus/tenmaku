@@ -253,7 +253,11 @@ final class EventTapInputLayer: NSObject, InputControl, LayerConnectionObserver,
     }
 
     func takeEscapeRequest(reply: @escaping @Sendable (Bool) -> Void) {
-        DispatchQueue.main.async { [self] in reply(filter.takeEscapeRequest(now: ProcessInfo.processInfo.systemUptime)) }
+        DispatchQueue.main.async { [self] in
+            let requested = filter.takeEscapeRequest(now: ProcessInfo.processInfo.systemUptime)
+            if requested { unlockLog.notice("Physical Esc hold detected by session input") }
+            reply(requested)
+        }
     }
 
     func hasProtection(reply: @escaping @Sendable (Bool) -> Void) {
